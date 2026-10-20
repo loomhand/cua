@@ -169,6 +169,7 @@ pub fn click_at_xy_desktop(
         button,
         &[],
         false,
+        false,
         &|| Ok(()),
     )
 }
@@ -189,6 +190,7 @@ pub fn click_at_xy_desktop_with_modifiers(
         count,
         button,
         modifiers,
+        false,
         false,
         &|| Ok(()),
     )
@@ -211,8 +213,60 @@ pub fn click_at_xy_desktop_with_modifiers_preserving_cursor(
         button,
         modifiers,
         true,
+        false,
         &|| Ok(()),
     )
+}
+
+/// Global HID left click at a point the cursor was already moved to with
+/// [`warp_cursor_for_click`], so nothing waits between the caller's last
+/// check and the mouse-down.
+pub fn click_at_warped_xy_desktop(
+    prompt: PromptInput,
+    x: f64,
+    y: f64,
+    count: usize,
+) -> anyhow::Result<()> {
+    click_at_xy_desktop_inner(
+        prompt,
+        CGPoint::new(x, y),
+        count,
+        "left",
+        &[],
+        false,
+        true,
+        &|| Ok(()),
+    )
+}
+
+/// Warp the hardware cursor to a screen point and let it settle, as a desktop
+/// click does before its mouse-down.
+pub fn warp_cursor_for_click(x: f64, y: f64) {
+    if Dispatch::current().admit().is_err() {
+        return;
+    }
+    if let Ok(source) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) {
+        warp_and_settle(&source, CGPoint::new(x, y));
+    }
+}
+
+fn warp_and_settle(source: &CGEventSource, point: CGPoint) {
+    let _ = warp_cursor(point);
+    // Re-couple cursor + mouse-delta so the synthesized click hit-tests at the
+    // warped point, not the pre-warp one.
+    unsafe { CGAssociateMouseAndMouseCursorPosition(true) };
+    // A synchronous Quartz location read normally observes the warp at once,
+    // so the press goes ahead on the first read at the target. A display that
+    // updates the location later is polled up to the old 40 ms bound.
+    let started = std::time::Instant::now();
+    let _ = cua_driver_core::input_pacing::wait_until_stable(
+        WARP_SETTLE_CAP,
+        WARP_POLL,
+        std::time::Duration::ZERO,
+        || CGEvent::new(source.clone()).is_ok_and(|event| cursor_at(event.location(), point)),
+        || started.elapsed(),
+        std::thread::sleep,
+    );
 }
 
 fn click_at_xy_desktop_inner(
@@ -222,6 +276,7 @@ fn click_at_xy_desktop_inner(
     button: &str,
     modifiers: &[&str],
     preserve_cursor: bool,
+    warped: bool,
     before_down: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     crate::security_prompt::refuse_point(prompt, point.x, point.y)?;
@@ -258,23 +313,10 @@ fn click_at_xy_desktop_inner(
     // cursor, and AppKit hit-tests some clicks against the actual cursor
     // position, so without the warp the down/up can miss the target. Desktop
     // scope is the foreground modality, so moving the visible cursor is expected.
-    Dispatch::current().admit()?;
-    let _ = warp_cursor(point);
-    // Re-couple cursor + mouse-delta so the synthesized click hit-tests at the
-    // warped point, not the pre-warp one.
-    unsafe { CGAssociateMouseAndMouseCursorPosition(true) };
-    // A synchronous Quartz location read normally observes the warp at once,
-    // so the press goes ahead on the first read at the target. A display that
-    // updates the location later is polled up to the old 40 ms bound.
-    let started = std::time::Instant::now();
-    let _ = cua_driver_core::input_pacing::wait_until_stable(
-        WARP_SETTLE_CAP,
-        WARP_POLL,
-        std::time::Duration::ZERO,
-        || CGEvent::new(source.clone()).is_ok_and(|event| cursor_at(event.location(), point)),
-        || started.elapsed(),
-        std::thread::sleep,
-    );
+    if !warped {
+        Dispatch::current().admit()?;
+        warp_and_settle(&source, point);
+    }
     let result = super::keyboard::with_global_modifier_keys(modifiers, |flags| {
         // The warp posts no mouse event, so a view that arms a control on
         // pointer movement (Blender's buttons, other hover-gated custom views)
@@ -438,6 +480,7 @@ pub fn click_at_xy_desktop_preserving_cursor(
         "left",
         &[],
         true,
+        false,
         before_down,
     )
 }
