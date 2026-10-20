@@ -319,6 +319,7 @@ impl Dispatch {
         &self,
         target: Window,
         foreground: bool,
+        retain: bool,
     ) -> Result<Option<DesktopLease>> {
         let Some(owner) = &self.owner else {
             return Ok(None);
@@ -337,7 +338,8 @@ impl Dispatch {
                     return Ok(None);
                 };
                 loan.expire(Instant::now());
-                if loan.phase == Phase::Holding
+                if retain
+                    && loan.phase == Phase::Holding
                     && loan.target == target
                     && foreground == (loan.mode != Mode::Background)
                 {
@@ -941,6 +943,28 @@ mod tests {
     const TARGET: Window = Window { id: 4, pid: 10 };
     const PRIOR: Window = Window { id: 5, pid: 11 };
 
+    struct SendProbe(crate::tool::ToolDef);
+
+    #[async_trait::async_trait]
+    impl crate::tool::Tool for SendProbe {
+        fn def(&self) -> &crate::tool::ToolDef {
+            &self.0
+        }
+
+        async fn invoke(&self, args: serde_json::Value) -> crate::protocol::ToolResult {
+            let sent = if args["delivery_mode"] == "foreground" {
+                Dispatch::current().admit()
+            } else {
+                Worker::begin(TARGET, PRIOR, Mode::Active, |_| Ok(()))
+                    .and_then(|worker| worker.validate(|| Ok(())))
+            };
+            match sent {
+                Ok(()) => crate::protocol::ToolResult::text("input delivered"),
+                Err(error) => crate::protocol::ToolResult::error(error.to_string()),
+            }
+        }
+    }
+
     fn loan(start: Instant) -> Loan {
         Loan {
             owner: Arc::default(),
@@ -1309,6 +1333,47 @@ mod tests {
             error.downcast_ref::<FocusCleanupError>(),
             Some(FocusCleanupError::Restore(_))
         ));
+
+        let mut registry = crate::tool::ToolRegistry::new();
+        registry.register(Box::new(SendProbe(crate::tool::ToolDef {
+            name: "click".into(),
+            description: "test input".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+        })));
+        let mut refused = Vec::new();
+        for (mode, delivery) in [
+            (Mode::Background, "background"),
+            (Mode::Active, "foreground"),
+        ] {
+            let clicked = request(async {
+                let worker = Worker::begin(TARGET, PRIOR, mode, |_| Ok(())).unwrap();
+                worker.checked(desktop().snapshot().epoch).unwrap();
+                worker.run(|| Ok(())).unwrap();
+                drop(worker);
+                registry
+                    .invoke(
+                        "click",
+                        serde_json::json!({
+                            "pid": TARGET.pid, "window_id": TARGET.id, "element_token": "x",
+                            "verify_hit": true, "delivery_mode": delivery,
+                        }),
+                    )
+                    .await
+            })
+            .await
+            .unwrap();
+            if clicked.is_error == Some(true) {
+                refused.push((mode, clicked.content));
+            }
+        }
+        assert!(
+            refused.is_empty(),
+            "a verify_hit click yields any loan its request holds: {refused:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -2678,7 +2678,8 @@ impl ToolRegistry {
         };
         if is_physical_desktop_action(name) {
             let foreground = args["delivery_mode"] == "foreground";
-            match dispatch.prepare(target, foreground).await {
+            let retain = args["verify_hit"] != true;
+            match dispatch.prepare(target, foreground, retain).await {
                 Ok(retained) => {
                     input_admission.desktop = retained.map(|lease| DesktopCall(Some(lease)))
                 }
