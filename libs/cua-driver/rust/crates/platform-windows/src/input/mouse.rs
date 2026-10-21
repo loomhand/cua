@@ -626,6 +626,7 @@ pub fn send_click_synthesized_mods(
         button,
         modifiers,
         ClickMode::NonActivating,
+        false,
     )
 }
 
@@ -641,7 +642,16 @@ pub fn send_click_synthesized_active_mods(
     button: &str,
     modifiers: &[&str],
 ) -> Result<()> {
-    send_click_synthesized_mods_impl(target, sx, sy, count, button, modifiers, ClickMode::Window)
+    send_click_synthesized_mods_impl(
+        target,
+        sx,
+        sy,
+        count,
+        button,
+        modifiers,
+        ClickMode::Window,
+        false,
+    )
 }
 
 /// Explicit desktop clicks leave the hardware cursor at the requested point.
@@ -653,7 +663,16 @@ pub fn send_click_synthesized_desktop_mods(
     button: &str,
     modifiers: &[&str],
 ) -> Result<()> {
-    send_click_synthesized_mods_impl(target, sx, sy, count, button, modifiers, ClickMode::Desktop)
+    send_click_synthesized_mods_impl(
+        target,
+        sx,
+        sy,
+        count,
+        button,
+        modifiers,
+        ClickMode::Desktop,
+        false,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -663,6 +682,26 @@ enum ClickMode {
     Desktop,
 }
 
+/// Move the cursor to a screen point and let hover state settle there, as a
+/// click does before its mouse-down.
+pub fn position_cursor_for_click(sx: i32, sy: i32) {
+    let _ = unsafe { SetCursorPos(sx, sy) };
+    sleep(Duration::from_millis(40));
+}
+
+/// SendInput left click at a point in a window the caller already brought to
+/// the front and moved the cursor to with [`position_cursor_for_click`], so
+/// nothing runs between the caller's last check and the mouse-down.
+pub fn send_click_synthesized_positioned(
+    target: u64,
+    sx: i32,
+    sy: i32,
+    count: usize,
+) -> Result<()> {
+    send_click_synthesized_mods_impl(target, sx, sy, count, "left", &[], ClickMode::Window, true)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn send_click_synthesized_mods_impl(
     target: u64,
     sx: i32,
@@ -671,6 +710,7 @@ fn send_click_synthesized_mods_impl(
     button: &str,
     modifiers: &[&str],
     mode: ClickMode,
+    positioned: bool,
 ) -> Result<()> {
     let activate = mode != ClickMode::NonActivating;
     let target = HWND(target as *mut _);
@@ -826,7 +866,9 @@ fn send_click_synthesized_mods_impl(
                 );
             }
         }
-        let _ = SetCursorPos(sx, sy);
+        if !positioned {
+            let _ = SetCursorPos(sx, sy);
+        }
 
         // Windows can clamp a successful move if the clip changes. Check
         // before pressing any modifiers. A displaced pointer may now belong
