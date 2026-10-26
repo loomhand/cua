@@ -478,14 +478,15 @@ fn read_consent_trees(pid: i32, window_id: u32) -> Result<ConsentTrees, BrowserR
     // all_windows() is layer-0 only; Dia's prompt floats above it.
     let dia = crate::apps::bundle_id_for_pid(pid)
         .is_some_and(|bundle_id| bundle_id == "company.thebrowser.dia");
-    let floating = if dia {
-        crate::windows::pid_on_screen_windows_any_layer(pid)
-    } else {
-        Vec::new()
-    };
-    let windows = crate::windows::all_windows()
-        .into_iter()
-        .chain(floating.into_iter().filter(|window| window.layer > 0));
+    let mut windows = crate::windows::all_windows();
+    if dia {
+        windows.extend(
+            crate::windows::pid_on_screen_windows_any_layer(pid)
+                .into_iter()
+                .filter(|window| window.layer > 0),
+        );
+    }
+    crate::windows::rank_by_live_order(&mut windows);
     for candidate in consent_surface_ids(windows, pid, window_id) {
         trees.push(walk_native_chrome_bounded(
             pid,
