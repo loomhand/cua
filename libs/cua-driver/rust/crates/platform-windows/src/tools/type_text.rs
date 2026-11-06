@@ -42,10 +42,11 @@ impl Tool for TypeTextTool {
                 Use a token for XAML targets that drop it. Native ConsoleHost on Windows ARM64 refuses \
                 synthesized text.\n\
                 \n\
-                Foreground input can replace the exact focused, writable, empty UIA Document when \
-                supported. This checks value and caret, but may lose formatting or undo history. A browser \
-                echo cannot prove renderer acceptance. After SetValue starts, inspect an unverifiable \
-                outcome before retrying. No automatic native replay.\n\
+                Foreground input can replace the selection of the exact focused, writable UIA Document \
+                with one selection and at most 1M characters, when supported. This checks value and caret, \
+                but may lose formatting or undo history. A browser echo cannot prove renderer acceptance. \
+                After SetValue starts, inspect an unverifiable outcome before retrying. No automatic \
+                native replay.\n\
                 \n\
                 delay_ms=0 batches up to 16 UTF-16 units. A positive delay paces keys for autocomplete. \
                 Remaining text after partial acceptance is paced. UIA writes are atomic.".into(),
@@ -902,7 +903,7 @@ fn focused_document_tool_result(
         )),
         FocusedDocumentTypeOutcome::Confirmed => Some(
             ToolResult::text(format!(
-                "Wrote and verified {text_len} character(s) in the focused Document; caret is at the document end."
+                "Wrote and verified {text_len} character(s) in the focused Document; caret is after the typed text."
             ))
             .with_structured(json!({
                 "path": "ax",
