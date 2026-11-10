@@ -1573,13 +1573,33 @@ fn await_typed_delivery(
     text: &str,
     terminal: bool,
     deadline: std::time::Instant,
+    read_value: impl FnMut() -> Option<String>,
+    is_web: impl FnOnce() -> bool,
+) -> (bool, Option<usize>) {
+    await_typed_delivery_on(
+        before,
+        text,
+        terminal,
+        deadline,
+        read_value,
+        is_web,
+        std::time::Instant::now,
+    )
+}
+
+fn await_typed_delivery_on(
+    before: Option<&str>,
+    text: &str,
+    terminal: bool,
+    deadline: std::time::Instant,
     mut read_value: impl FnMut() -> Option<String>,
     is_web: impl FnOnce() -> bool,
+    mut now: impl FnMut() -> std::time::Instant,
 ) -> (bool, Option<usize>) {
     let terminal_copies =
         terminal.then(|| before.map_or(usize::MAX, |before| before.matches(text).count()));
     let mut best_partial = None;
-    let started = std::time::Instant::now();
+    let started = now();
     let mut deadline = deadline;
     loop {
         let after = read_value();
@@ -1595,12 +1615,12 @@ fn await_typed_delivery(
                 // A readable unchanged value is an observed zero-character
                 // delivery, not an unverifiable success.
                 best_partial.get_or_insert(0);
-                if best_partial == Some(0) && started.elapsed() >= UNCHANGED_GIVE_UP {
-                    deadline = std::time::Instant::now();
+                if best_partial == Some(0) && now().duration_since(started) >= UNCHANGED_GIVE_UP {
+                    deadline = now();
                 }
             }
         }
-        if std::time::Instant::now() >= deadline {
+        if now() >= deadline {
             if best_partial == Some(0) && is_web() {
                 best_partial = None;
             }
@@ -2631,6 +2651,10 @@ fn no_focused_text_input_refusal(
 
 #[cfg(test)]
 mod tests {
+    const CLOCK_STEP: std::time::Duration = std::time::Duration::from_millis(100);
+    const GIVE_UP_READS: u32 =
+        (super::UNCHANGED_GIVE_UP.as_millis() / CLOCK_STEP.as_millis()) as u32;
+
     /// A kitty text view whose `AXValue` writes return `err`. It reads
     /// `before` (blank, as an unfocused kitty reads) until written to, then
     /// `after`.
@@ -3216,17 +3240,10 @@ mod tests {
 
     #[test]
     fn zero_progress_stops_polling_after_the_give_up_window() {
-        let started = std::time::Instant::now();
-        let outcome = await_typed_delivery(
-            Some("abc"),
-            "xyz",
-            false,
-            started + DELIVERY_DRAIN_TIMEOUT,
-            || Some("abc".to_string()),
-            || false,
+        assert_eq!(
+            reads_until_settled(Some("abc"), "abc", "xyz"),
+            ((false, Some(0)), GIVE_UP_READS)
         );
-        assert_eq!(outcome, (false, Some(0)));
-        assert!(started.elapsed() < DELIVERY_DRAIN_TIMEOUT / 2);
     }
 
     #[test]
@@ -3280,24 +3297,25 @@ mod tests {
     fn a_changed_read_back_that_did_not_grow_is_unverifiable() {
         let text = "abcdefghijklmnopq";
         assert_eq!(
-            typed_progress(Some("xx"), Some("aq"), text),
+            typed_progress(Some("xx"), Some("aq"), text, None),
             TypedProgress::Changed
         );
         assert_eq!(
-            typed_progress(Some("xxx"), Some("a"), text),
+            typed_progress(Some("xxx"), Some("a"), text, None),
             TypedProgress::Changed
         );
         assert_eq!(
-            typed_progress(Some("$ "), Some("$ "), text),
+            typed_progress(Some("$ "), Some("$ "), text, None),
             TypedProgress::Unchanged
         );
         assert_eq!(
-            typed_progress(Some(""), Some("ab"), text),
+            typed_progress(Some(""), Some("ab"), text, None),
             TypedProgress::Partial(2)
         );
         let outcome = await_typed_delivery(
             Some("xx"),
             text,
+            false,
             std::time::Instant::now(),
             || Some("aq".to_owned()),
             || false,
@@ -3312,6 +3330,7 @@ mod tests {
         let outcome = await_typed_delivery(
             Some("xx"),
             "hi",
+            false,
             std::time::Instant::now() + std::time::Duration::from_secs(1),
             || {
                 reads += 1;
@@ -3330,6 +3349,7 @@ mod tests {
         let outcome = await_typed_delivery(
             Some("xx"),
             "abcdefghijklmnopq",
+            false,
             started + wait,
             || Some("aq".to_owned()),
             || false,
@@ -3340,17 +3360,32 @@ mod tests {
 
     #[test]
     fn an_unchanged_terminal_line_still_gives_up_after_the_window() {
-        let started = std::time::Instant::now();
-        let outcome = await_typed_delivery(
-            Some("$ "),
-            "hunter2",
-            started + DELIVERY_DRAIN_TIMEOUT,
-            || Some("$ ".to_owned()),
-            || false,
+        assert_eq!(
+            reads_until_settled(Some("$ "), "$ ", "hunter2"),
+            ((false, Some(0)), GIVE_UP_READS)
         );
-        assert_eq!(outcome, (false, Some(0)));
-        assert!(started.elapsed() >= UNCHANGED_GIVE_UP);
-        assert!(started.elapsed() < DELIVERY_DRAIN_TIMEOUT / 2);
+    }
+
+    fn reads_until_settled(
+        before: Option<&str>,
+        after: &str,
+        text: &str,
+    ) -> ((bool, Option<usize>), u32) {
+        let start = std::time::Instant::now();
+        let reads = std::cell::Cell::new(0);
+        let outcome = await_typed_delivery_on(
+            before,
+            text,
+            false,
+            start + DELIVERY_DRAIN_TIMEOUT,
+            || {
+                reads.set(reads.get() + 1);
+                Some(after.to_owned())
+            },
+            || false,
+            || start + CLOCK_STEP * reads.get(),
+        );
+        (outcome, reads.get())
     }
 
     #[test]
