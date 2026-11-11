@@ -586,7 +586,7 @@ impl Tool for PressKeyTool {
                 changes.add_window_identity(&mut structured);
                 let note = if under_lock {
                     structured["locked_input"] = true.into();
-                    super::UNDER_LOCK_NOTE.to_owned()
+                    super::under_lock_note(pid)
                 } else if structured.get("escalation").is_some() {
                     format!(" {}", super::CHROMIUM_BACKGROUND_KEY_NOTE)
                 } else {
