@@ -269,6 +269,7 @@ fn warp_and_settle(source: &CGEventSource, point: CGPoint) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn click_at_xy_desktop_inner(
     prompt: PromptInput,
     point: CGPoint,
