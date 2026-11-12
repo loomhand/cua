@@ -6,6 +6,7 @@ use cua_driver_contract::ClickButton;
 use cua_driver_core::desktop_state::spawn_blocking;
 use cua_driver_core::{
     action_record::ActionTransport,
+    hit_check::{checked_click, hit_refusal, Hit, PostError, HIT_CHECK_UNAVAILABLE},
     protocol::ToolResult,
     tool::{Tool, ToolDef},
     tool_args::parse_legacy_click_input,
@@ -35,8 +36,6 @@ async fn verified_hit_click(
     count: usize,
     cursor_key: &str,
 ) -> ToolResult {
-    use cua_driver_core::hit_check::{checked_click, hit_refusal, Hit, HIT_CHECK_UNAVAILABLE};
-
     let Some(element) = admitted.clone().filter(|e| e.is_uia()) else {
         return hit_refusal(
             HIT_CHECK_UNAVAILABLE,
@@ -80,7 +79,7 @@ async fn verified_hit_click(
             },
             |(x, y)| {
                 crate::input::send_click_synthesized_positioned(hwnd, x, y, count)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| PostError::Sent(e.to_string()))
             },
         )
     })
