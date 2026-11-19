@@ -148,6 +148,10 @@ pub(crate) unsafe fn force_foreground_attached(target: HWND) -> bool {
     GetForegroundWindow() == target
 }
 
+pub(crate) fn answers(window: HWND) -> bool {
+    answers_within(window, FOREGROUND_ANSWER_MS)
+}
+
 pub(crate) fn answers_within(window: HWND, timeout_ms: u32) -> bool {
     let sent = unsafe {
         SendMessageTimeoutW(
