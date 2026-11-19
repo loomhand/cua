@@ -887,7 +887,7 @@ fn send_click_synthesized_mods_impl(
         if mode == ClickMode::Window {
             // Cursor restoration can move a queued click. A repaint is
             // insufficient evidence of button-up consumption on Win32.
-            sleep(Duration::from_millis(120));
+            sleep(Duration::from_millis(if positioned { 40 } else { 120 }));
         }
         if !was_topmost && !activate {
             let _ = SetWindowPos(
