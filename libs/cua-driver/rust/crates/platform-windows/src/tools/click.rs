@@ -20,9 +20,9 @@ use windows::Win32::UI::Accessibility::{
 use crate::uia::snapshot::RetainedElement;
 
 use super::impl_::{
-    bitmap_to_screen, element_target_rect, is_windowless_desktop_action, minimized_element_refusal,
-    overlay_glide_to, overlay_glide_to_target, pin_overlay_above, prepare_pixel_click,
-    resolve_cursor_key, resolve_onscreen_point_with_scroll, screenshot_scale,
+    app_unresponsive_refusal, bitmap_to_screen, element_target_rect, is_windowless_desktop_action,
+    minimized_element_refusal, overlay_glide_to, overlay_glide_to_target, pin_overlay_above,
+    prepare_pixel_click, resolve_cursor_key, resolve_onscreen_point_with_scroll, screenshot_scale,
     winui3_background_gesture, ToolState,
 };
 
@@ -105,17 +105,6 @@ async fn verified_hit_click(
         Ok(Err(refusal)) => refusal,
         Err(e) => ToolResult::error(format!("Task error: {e}")),
     }
-}
-
-fn tool_result_text(result: ToolResult) -> String {
-    result
-        .content
-        .into_iter()
-        .find_map(|content| match content {
-            cua_driver_core::protocol::Content::Text { text, .. } => Some(text),
-            _ => None,
-        })
-        .unwrap_or_else(|| "element action was refused".to_owned())
 }
 
 fn capture_admission_refusal(error: anyhow::Error) -> ToolResult {
@@ -467,10 +456,12 @@ fn click_element_patterns(
     let timeout_secs = crate::uia::windows_enum::PATTERN_ACTION_TIMEOUT.as_secs();
     let Some((control_type, button)) = click_control_info(element.clone(), dialog_pid.is_some())
     else {
-        anyhow::bail!(
-            "UIA provider for [{idx}] did not report its control type within \
-             {timeout_secs}s; nothing was sent."
-        );
+        return Ok(Some(BackgroundElementClick::Refused(Box::new(
+            app_unresponsive_refusal(format!(
+                "UIA provider for [{idx}] did not report its control type within \
+                 {timeout_secs}s; nothing was sent."
+            )),
+        ))));
     };
     if let Some((pid, target)) = dialog_pid.zip(button) {
         if let Err(error) = prepare_dialog_button(element, hwnd, pid, target) {
@@ -488,10 +479,14 @@ fn click_element_patterns(
                 failed_calls.push(transport);
                 continue;
             }
-            ElementPatternAction::NoResponse => anyhow::bail!(
-                "UIA provider for [{idx}] did not answer a {name} request within \
-                 {timeout_secs}s; nothing was sent."
-            ),
+            ElementPatternAction::NoResponse => {
+                return Ok(Some(BackgroundElementClick::Refused(Box::new(
+                    app_unresponsive_refusal(format!(
+                        "UIA provider for [{idx}] did not answer a {name} request within \
+                         {timeout_secs}s; nothing was sent."
+                    )),
+                ))));
+            }
             ElementPatternAction::Done => {
                 format!("✅ Performed UIA {name} on [{idx}] (screen ({cx},{cy})).")
             }
@@ -527,6 +522,7 @@ enum BackgroundElementClick {
         y: i32,
         failed_calls: Vec<ActionTransport>,
     },
+    Refused(Box<ToolResult>),
 }
 
 /// Discriminants index `click_element_patterns`' attempts.
@@ -1164,21 +1160,24 @@ impl Tool for ClickTool {
                 // stale rectangle is still inside the outer HWND. Ask the item
                 // to scroll itself into view before trusting that rectangle.
                 let recorded_center = (cx, cy);
-                let (cx, cy) = if !modifiers.is_empty() {
+                let scrolled =
                     admitted
-                        .clone()
-                        .and_then(|retained| {
-                            retained.is_uia().then(|| unsafe {
-                                crate::uia::scroll::scroll_into_view_and_recenter(
-                                    hwnd,
-                                    retained.as_ptr(),
-                                )
-                            })
-                        })
-                        .flatten()
-                        .unwrap_or((cx, cy))
-                } else {
-                    (cx, cy)
+                        .as_ref()
+                        .filter(|_| !modifiers.is_empty())
+                        .map(|retained| {
+                            crate::uia::windows_enum::scroll_into_view_bounded(hwnd, retained)
+                        });
+                let (cx, cy) = match scrolled {
+                    Some(Err(())) => {
+                        return app_unresponsive_refusal(format!(
+                            "Element [{idx}] did not answer whether it scrolled into view within \
+                             4 s (its app took longer, or has not returned an earlier UI \
+                             Automation call), so a foreground click was refused before any \
+                             input. Retry once the app responds."
+                        ));
+                    }
+                    Some(Ok(Some(point))) => point,
+                    _ => (cx, cy),
                 };
                 let (cx, cy) = match resolve_onscreen_point_with_scroll(
                     &admitted,
@@ -1311,10 +1310,14 @@ impl Tool for ClickTool {
                     // first: it lands while visible and reports occlusion without
                     // raising the window when hidden.
                     if delivery.is_background() && crate::input::is_chromium_target_window(hwnd) {
-                        let (cx, cy) = resolve_onscreen_point_with_scroll(
+                        let (cx, cy) = match resolve_onscreen_point_with_scroll(
                             &admitted, hwnd, idx, cx, cy, "clicking",
-                        )
-                        .map_err(|result| anyhow::anyhow!(tool_result_text(result)))?;
+                        ) {
+                            Ok(point) => point,
+                            Err(refusal) => {
+                                return Ok(BackgroundElementClick::Refused(Box::new(refusal)))
+                            }
+                        };
                         return Ok(BackgroundElementClick::Inject {
                             x: cx,
                             y: cy,
@@ -1345,10 +1348,14 @@ impl Tool for ClickTool {
                             EventKind::MouseClick,
                         )
                     {
-                        let (cx, cy) = resolve_onscreen_point_with_scroll(
+                        let (cx, cy) = match resolve_onscreen_point_with_scroll(
                             &admitted, hwnd, idx, cx, cy, "clicking",
-                        )
-                        .map_err(|result| anyhow::anyhow!(tool_result_text(result)))?;
+                        ) {
+                            Ok(point) => point,
+                            Err(refusal) => {
+                                return Ok(BackgroundElementClick::Refused(Box::new(refusal)))
+                            }
+                        };
                         return Ok(BackgroundElementClick::Inject {
                             x: cx,
                             y: cy,
@@ -1359,10 +1366,14 @@ impl Tool for ClickTool {
                         .as_ref()
                         .is_some_and(|element| element.read_while_minimized)
                     {
-                        let (x, y) = resolve_onscreen_point_with_scroll(
+                        let (x, y) = match resolve_onscreen_point_with_scroll(
                             &admitted, hwnd, idx, cx, cy, "clicking",
-                        )
-                        .map_err(|result| anyhow::anyhow!(tool_result_text(result)))?;
+                        ) {
+                            Ok(point) => point,
+                            Err(refusal) => {
+                                return Ok(BackgroundElementClick::Refused(Box::new(refusal)))
+                            }
+                        };
                         return Ok(BackgroundElementClick::Post { x, y, failed_calls });
                     }
                     Ok(BackgroundElementClick::Post {
@@ -1391,6 +1402,7 @@ impl Tool for ClickTool {
                 }
                 BackgroundElementClick::Inject { x, y, failed_calls } => (x, y, failed_calls, true),
                 BackgroundElementClick::Post { x, y, failed_calls } => (x, y, failed_calls, false),
+                BackgroundElementClick::Refused(refusal) => return *refusal,
             };
             // Return to the dispatch task before capturing: task-local recording
             // context does not propagate into the blocking scroll resolver.
