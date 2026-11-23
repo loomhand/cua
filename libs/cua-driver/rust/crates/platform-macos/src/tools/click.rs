@@ -2396,9 +2396,7 @@ fn dispatch_hit_test_target(
                             crate::input::ax_actions::is_element_focused(pid, element_ref as usize)
                         })
                     {
-                        if crate::input::ax_actions::focus_element(element_ref as usize).is_err() {
-                            return HitTestPress::Missed;
-                        }
+                        let _ = crate::input::ax_actions::focus_element(element_ref as usize);
                     }
                     pressed
                 };
