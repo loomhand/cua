@@ -41,8 +41,9 @@ fn def() -> &'static ToolDef {
             window_id, fronts the window and attempts to restore focus.\n\
             \n\
             Background native shortcuts use accessible menu items. Saving through Apple Events \
-            requires per-app Automation consent and may show macOS’s first-use consent prompt. The \
-            driver verifies scripted saves on disk, and denied permission refuses the save. With \
+            requires per-app Automation consent already granted, and an app not yet asked is refused \
+            without raising macOS’s consent prompt. The driver verifies scripted saves on disk, and \
+            denied permission refuses the save. With \
             --no-automation-prompts, missing consent returns automation_consent_required without \
             keyboard fallback. For a menu item macOS keeps disabled in the background, expect \
             background_unavailable.\n\
@@ -623,7 +624,7 @@ mod tests {
         for phrase in [
             "Apple Events",
             "per-app Automation consent",
-            "may show macOS’s first-use consent prompt",
+            "an app not yet asked is refused without raising macOS’s consent",
             "denied permission refuses the save",
             "a menu item macOS keeps disabled in the background",
             "automation_consent_required",
