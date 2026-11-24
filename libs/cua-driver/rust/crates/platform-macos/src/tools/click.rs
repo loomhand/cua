@@ -2548,14 +2548,20 @@ async fn verified_hit_click(
     cursor_key: String,
     prompt: PromptInput,
 ) -> ToolResult {
+    let sheet_probe = element.clone();
+    let clear = spawn_blocking(move || ensure_sheet_target(&sheet_probe).is_ok())
+        .await
+        .unwrap_or(false);
+    if !clear {
+        return sheet_refusal();
+    }
     let probe = element.clone();
     // SAFETY: `probe` holds a +1 reference on the element for this call.
-    let glide = tokio::task::spawn_blocking(move || unsafe {
-        element_screen_center(probe.as_ptr() as AXUIElementRef)
-    })
-    .await
-    .ok()
-    .flatten();
+    let glide =
+        spawn_blocking(move || unsafe { element_screen_center(probe.as_ptr() as AXUIElementRef) })
+            .await
+            .ok()
+            .flatten();
     if let Some((x, y)) = glide {
         crate::cursor::overlay::animate_cursor_to(cursor_key.clone(), x, y).await;
         state.cursor_registry.update_position(&cursor_key, x, y);
