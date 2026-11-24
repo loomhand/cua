@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use crate::permissions::panel::host_app_name;
 
-static REFUSE_UNGRANTED_AUTOMATION: AtomicBool = AtomicBool::new(false);
+pub(crate) static REFUSE_UNGRANTED_AUTOMATION: AtomicBool = AtomicBool::new(false);
 static CONSENT_ASKS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 pub fn refuse_ungranted_automation(refuse: bool) {
