@@ -14,17 +14,21 @@
 use std::fs::File;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle, RawHandle};
 use std::time::{Duration, Instant};
 
 use windows::core::{HRESULT, PCWSTR};
 use windows::Win32::Foundation::{
-    ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, HANDLE, WAIT_OBJECT_0,
-    WAIT_TIMEOUT, WIN32_ERROR,
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, HANDLE,
+    WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
+use windows::Win32::Security::{EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVERLAPPED};
-use windows::Win32::System::Pipes::{WaitNamedPipeW, NMPWAIT_NOWAIT};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW, NMPWAIT_NOWAIT};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 /// `WaitNamedPipeW` without waiting: `Ok` when an instance of `path` is free
@@ -42,6 +46,64 @@ pub(crate) fn wait_named_pipe(path: &str) -> std::io::Result<()> {
     }
 }
 
+/// Refuse a named pipe whose server runs as another Windows account. A pipe
+/// name is machine-wide, so another local user can serve it first.
+pub(super) fn ensure_pipe_server_is_current_user(pipe: RawHandle) -> std::io::Result<()> {
+    let mut server_pid = 0_u32;
+    unsafe { GetNamedPipeServerProcessId(HANDLE(pipe), &mut server_pid) }.map_err(|error| {
+        std::io::Error::other(format!("read the named pipe server's process id: {error}"))
+    })?;
+    let server_user = unsafe {
+        let process =
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, server_pid).map_err(|error| {
+                std::io::Error::other(format!(
+                    "open named pipe server process {server_pid}: {error}"
+                ))
+            })?;
+        let user = process_token_user(process);
+        let _ = CloseHandle(process);
+        user
+    };
+    let current_user = unsafe { process_token_user(GetCurrentProcess()) };
+    let same_user = match (&server_user, &current_user) {
+        (Some(server), Some(current)) => {
+            unsafe { EqualSid(token_user_sid(server), token_user_sid(current)) }.is_ok()
+        }
+        _ => false,
+    };
+    if !same_user {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "named pipe server process {server_pid} does not run as this Windows account; refusing to use it"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The process token's `TOKEN_USER`, in a buffer aligned for it.
+unsafe fn process_token_user(process: HANDLE) -> Option<Vec<u64>> {
+    let mut token = HANDLE::default();
+    OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+    let mut required = 0_u32;
+    let _ = GetTokenInformation(token, TokenUser, None, 0, &mut required);
+    let mut buffer = vec![0_u64; (required as usize).div_ceil(8)];
+    let read = GetTokenInformation(
+        token,
+        TokenUser,
+        Some(buffer.as_mut_ptr().cast()),
+        (buffer.len() * 8) as u32,
+        &mut required,
+    );
+    let _ = CloseHandle(token);
+    (required != 0 && read.is_ok()).then_some(buffer)
+}
+
+fn token_user_sid(buffer: &[u64]) -> windows::Win32::Security::PSID {
+    unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+}
+
 /// One client end of a byte-mode named pipe.
 #[derive(Debug)]
 pub(super) struct PipeStream {
@@ -57,6 +119,10 @@ impl PipeStream {
             .custom_flags(FILE_FLAG_OVERLAPPED.0)
             .open(path)?;
         Ok(Self { file })
+    }
+
+    pub(super) fn raw_handle(&self) -> RawHandle {
+        self.file.as_raw_handle()
     }
 
     /// Start one overlapped operation with `start` and wait at most `timeout`
@@ -383,6 +449,33 @@ mod tests {
         .await
         .unwrap();
         served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_pipe_this_account_serves_passes_the_server_user_check() {
+        let name = pipe_name("owner");
+        let _server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&name)
+            .unwrap();
+        let client = PipeStream::connect(&name).unwrap();
+        super::ensure_pipe_server_is_current_user(client.raw_handle())
+            .expect("this account serves the pipe");
+    }
+
+    #[test]
+    fn a_handle_that_is_not_a_pipe_fails_the_server_user_check() {
+        use std::os::windows::io::AsRawHandle as _;
+
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        let error = super::ensure_pipe_server_is_current_user(file.as_raw_handle())
+            .expect_err("a file has no pipe server");
+        assert!(
+            error
+                .to_string()
+                .starts_with("read the named pipe server's process id:"),
+            "{error}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
