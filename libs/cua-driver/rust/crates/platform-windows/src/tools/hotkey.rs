@@ -61,12 +61,15 @@ fn xaml_background_unavailable(hwnd: u64, keys: &str, cause: &str) -> ToolResult
 }
 
 fn xaml_accelerator_unverified(
+    pid: i64,
     hwnd: u64,
     keys: &str,
     cause: &str,
     cause_code: Option<&str>,
 ) -> ToolResult {
     let mut structured = json!({
+        "pid": pid,
+        "window_id": hwnd,
         "code": "background_unavailable",
         "reason": "earlier_call_failed",
         "effect": "unverifiable",
@@ -372,7 +375,13 @@ impl Tool for HotkeyTool {
                     if e.downcast_ref::<crate::uia::windows_enum::AcceleratorUnconfirmed>()
                         .is_some() =>
                 {
-                    xaml_accelerator_unverified(hwnd, &key_display_for_result, &e.to_string(), None)
+                    xaml_accelerator_unverified(
+                        raw_pid,
+                        hwnd,
+                        &key_display_for_result,
+                        &e.to_string(),
+                        None,
+                    )
                 }
                 Ok(Ok(Err(e))) => xaml_background_unavailable(
                     hwnd,
@@ -381,6 +390,7 @@ impl Tool for HotkeyTool {
                 ),
                 Ok(Err(crate::uia::windows_enum::UiaDeadlineError::Timeout)) => {
                     xaml_accelerator_unverified(
+                        raw_pid,
                         hwnd,
                         &key_display_for_result,
                         "the UI Automation accelerator scan did not finish within 4 s; a UIA \
@@ -524,7 +534,7 @@ mod tests {
     #[test]
     fn xaml_accelerator_that_may_have_acted_is_an_unknown_effect_not_a_retryable_refusal() {
         for cause_code in [Some("app_unresponsive"), None] {
-            let mut result = xaml_accelerator_unverified(0, "ctrl+b", "cause", cause_code);
+            let mut result = xaml_accelerator_unverified(4, 5, "ctrl+b", "cause", cause_code);
             cua_driver_core::recovery_hint::annotate(
                 "hotkey",
                 &cua_driver_core::recovery_hint::Seed::default(),
@@ -540,6 +550,9 @@ mod tests {
                     .contains("may have taken effect"),
                 "{structured}"
             );
+            assert_eq!(structured["next_call"]["tool"], "get_window_state");
+            assert_eq!(structured["next_call"]["arguments"]["pid"], 4);
+            assert_eq!(structured["next_call"]["arguments"]["window_id"], 5);
             assert!(!format!("{result:?}").contains("delivery_mode"));
         }
     }
