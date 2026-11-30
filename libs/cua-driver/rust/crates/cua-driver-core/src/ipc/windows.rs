@@ -100,8 +100,8 @@ unsafe fn process_token_user(process: HANDLE) -> Option<Vec<u64>> {
     (required != 0 && read.is_ok()).then_some(buffer)
 }
 
-fn token_user_sid(buffer: &[u64]) -> windows::Win32::Security::PSID {
-    unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+unsafe fn token_user_sid(buffer: &[u64]) -> windows::Win32::Security::PSID {
+    (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid
 }
 
 /// One client end of a byte-mode named pipe.
