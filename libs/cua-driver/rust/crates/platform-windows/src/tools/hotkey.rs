@@ -60,17 +60,27 @@ fn xaml_background_unavailable(hwnd: u64, keys: &str, cause: &str) -> ToolResult
     )
 }
 
-fn xaml_accelerator_unverified(hwnd: u64, keys: &str, cause: &str, code: &str) -> ToolResult {
+fn xaml_accelerator_unverified(
+    hwnd: u64,
+    keys: &str,
+    cause: &str,
+    cause_code: Option<&str>,
+) -> ToolResult {
+    let mut structured = json!({
+        "code": "background_unavailable",
+        "reason": "earlier_call_failed",
+        "effect": "unverifiable",
+        "verified": false,
+    });
+    if let Some(cause_code) = cause_code {
+        structured["cause_code"] = json!(cause_code);
+    }
     ToolResult::error(format!(
         "hotkey: {keys} on hwnd {hwnd}: {cause}, and an Invoke or Toggle may already have \
          reached the target. No key messages were sent. The effect is unknown; inspect the \
          target state before another action."
     ))
-    .with_structured(json!({
-        "code": code,
-        "effect": "unverifiable",
-        "verified": false,
-    }))
+    .with_structured(structured)
 }
 
 pub struct HotkeyTool {
@@ -362,12 +372,7 @@ impl Tool for HotkeyTool {
                     if e.downcast_ref::<crate::uia::windows_enum::AcceleratorUnconfirmed>()
                         .is_some() =>
                 {
-                    xaml_accelerator_unverified(
-                        hwnd,
-                        &key_display_for_result,
-                        &e.to_string(),
-                        "background_unavailable",
-                    )
+                    xaml_accelerator_unverified(hwnd, &key_display_for_result, &e.to_string(), None)
                 }
                 Ok(Ok(Err(e))) => xaml_background_unavailable(
                     hwnd,
@@ -380,7 +385,7 @@ impl Tool for HotkeyTool {
                         &key_display_for_result,
                         "the UI Automation accelerator scan did not finish within 4 s; a UIA \
                          provider in the target app is likely unresponsive",
-                        "app_unresponsive",
+                        Some("app_unresponsive"),
                     )
                 }
                 Ok(Err(_)) => super::impl_::app_unresponsive_refusal(format!(
@@ -518,12 +523,23 @@ mod tests {
 
     #[test]
     fn xaml_accelerator_that_may_have_acted_is_an_unknown_effect_not_a_retryable_refusal() {
-        for code in ["app_unresponsive", "background_unavailable"] {
-            let result = xaml_accelerator_unverified(0, "ctrl+b", "cause", code);
+        for cause_code in [Some("app_unresponsive"), None] {
+            let mut result = xaml_accelerator_unverified(0, "ctrl+b", "cause", cause_code);
+            cua_driver_core::recovery_hint::annotate(
+                "hotkey",
+                &cua_driver_core::recovery_hint::Seed::default(),
+                &mut result,
+            );
             let structured = result.structured_content.as_ref().unwrap();
-            assert_eq!(structured["code"], code);
             assert_eq!(structured["effect"], "unverifiable");
             assert!(structured.get("escalation").is_none());
+            assert!(
+                structured["hint"]
+                    .as_str()
+                    .unwrap()
+                    .contains("may have taken effect"),
+                "{structured}"
+            );
             assert!(!format!("{result:?}").contains("delivery_mode"));
         }
     }
