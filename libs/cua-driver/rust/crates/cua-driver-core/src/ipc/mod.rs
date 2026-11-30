@@ -184,6 +184,8 @@ impl LocalIpcClient {
         let stream = policy.retry(|| try_connect_unix(path))?;
         #[cfg(windows)]
         let stream = policy.retry(|| Stream::connect(path))?;
+        #[cfg(windows)]
+        self::windows::ensure_pipe_server_is_current_user(stream.raw_handle())?;
         // Every read and write waits in `poll` for at most what is left of
         // its slice, so none can outlast the exchange deadline.
         #[cfg(unix)]
@@ -377,7 +379,13 @@ impl LocalIpcStream {
             #[cfg(windows)]
             let attempt = tokio::net::windows::named_pipe::ClientOptions::new().open(path);
             match attempt {
-                Ok(stream) => return Ok(Self(stream)),
+                Ok(stream) => {
+                    #[cfg(windows)]
+                    self::windows::ensure_pipe_server_is_current_user(
+                        std::os::windows::io::AsRawHandle::as_raw_handle(&stream),
+                    )?;
+                    return Ok(Self(stream));
+                }
                 Err(error) => match policy.pause(give_up, &error) {
                     Some(pause) => tokio::time::sleep(pause).await,
                     None => return Err(error),
