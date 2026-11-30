@@ -60,6 +60,19 @@ fn xaml_background_unavailable(hwnd: u64, keys: &str, cause: &str) -> ToolResult
     )
 }
 
+fn xaml_accelerator_unverified(hwnd: u64, keys: &str, cause: &str, code: &str) -> ToolResult {
+    ToolResult::error(format!(
+        "hotkey: {keys} on hwnd {hwnd}: {cause}, and an Invoke or Toggle may already have \
+         reached the target. No key messages were sent. The effect is unknown; inspect the \
+         target state before another action."
+    ))
+    .with_structured(json!({
+        "code": code,
+        "effect": "unverifiable",
+        "verified": false,
+    }))
+}
+
 pub struct HotkeyTool {
     pub(crate) state: Arc<ToolState>,
 }
@@ -332,11 +345,11 @@ impl Tool for HotkeyTool {
             })
             .await;
             return match result {
-                Ok(Ok((true, _))) => ToolResult::text(format!(
+                Ok(Ok(Ok((true, _)))) => ToolResult::text(format!(
                     "✅ Pressed {key_display_for_result} on pid {raw_pid} via UIA \
                      InvokePattern/TogglePattern (XAML / UWP target)."
                 )),
-                Ok(Ok((false, scanned))) => xaml_background_unavailable(
+                Ok(Ok(Ok((false, scanned)))) => xaml_background_unavailable(
                     hwnd,
                     &key_display_for_result,
                     &format!(
@@ -345,11 +358,36 @@ impl Tool for HotkeyTool {
                          action may sit behind a closed menu"
                     ),
                 ),
-                Ok(Err(e)) => xaml_background_unavailable(
+                Ok(Ok(Err(e)))
+                    if e.downcast_ref::<crate::uia::windows_enum::AcceleratorUnconfirmed>()
+                        .is_some() =>
+                {
+                    xaml_accelerator_unverified(
+                        hwnd,
+                        &key_display_for_result,
+                        &e.to_string(),
+                        "background_unavailable",
+                    )
+                }
+                Ok(Ok(Err(e))) => xaml_background_unavailable(
                     hwnd,
                     &key_display_for_result,
                     &format!("the UIA accelerator route failed: {e}"),
                 ),
+                Ok(Err(crate::uia::windows_enum::UiaDeadlineError::Timeout)) => {
+                    xaml_accelerator_unverified(
+                        hwnd,
+                        &key_display_for_result,
+                        "the UI Automation accelerator scan did not finish within 4 s; a UIA \
+                         provider in the target app is likely unresponsive",
+                        "app_unresponsive",
+                    )
+                }
+                Ok(Err(_)) => super::impl_::app_unresponsive_refusal(format!(
+                    "hotkey: the UI Automation accelerator scan for {key_display_for_result} on \
+                     hwnd {hwnd} could not start because an earlier UI Automation call has not \
+                     returned, so no input was sent. Retry once the app responds."
+                )),
                 Err(e) => ToolResult::error(format!("Task error: {e}")),
             };
         }
@@ -475,6 +513,18 @@ mod tests {
             assert!(xaml_uses_uia_accelerator(false, mode, true));
             assert!(!xaml_uses_uia_accelerator(true, mode, true));
             assert!(!xaml_uses_uia_accelerator(false, mode, false));
+        }
+    }
+
+    #[test]
+    fn xaml_accelerator_that_may_have_acted_is_an_unknown_effect_not_a_retryable_refusal() {
+        for code in ["app_unresponsive", "background_unavailable"] {
+            let result = xaml_accelerator_unverified(0, "ctrl+b", "cause", code);
+            let structured = result.structured_content.as_ref().unwrap();
+            assert_eq!(structured["code"], code);
+            assert_eq!(structured["effect"], "unverifiable");
+            assert!(structured.get("escalation").is_none());
+            assert!(!format!("{result:?}").contains("delivery_mode"));
         }
     }
 
