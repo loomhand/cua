@@ -52,6 +52,17 @@ pub(crate) enum UiaDeadlineError {
     Unavailable,
 }
 
+#[derive(Debug)]
+pub(crate) struct AcceleratorUnconfirmed(String);
+
+impl std::fmt::Display for AcceleratorUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AcceleratorUnconfirmed {}
+
 /// Process-wide gate for blocking UIA calls.
 ///
 /// Windows offers no safe way to cancel a COM provider call in another thread.
@@ -554,7 +565,10 @@ fn try_invoke_in_window_at_point_unbounded(
 /// their keyboard accelerators are surfaced through UI Automation instead.
 /// This helper keeps that routing narrow by requiring an advertised
 /// AcceleratorKey match before invoking anything.
-pub fn try_invoke_accelerator_in_window(hwnd: isize, combo: &str) -> anyhow::Result<(bool, usize)> {
+pub(crate) fn try_invoke_accelerator_in_window(
+    hwnd: isize,
+    combo: &str,
+) -> Result<anyhow::Result<(bool, usize)>, UiaDeadlineError> {
     let combo = combo.to_owned();
     run_uia_with_deadline_cancelable(
         "accelerator invoke",
@@ -562,12 +576,6 @@ pub fn try_invoke_accelerator_in_window(hwnd: isize, combo: &str) -> anyhow::Res
         "keyboard message delivery",
         move |cancelled| try_invoke_accelerator_in_window_unbounded(hwnd, &combo, &cancelled),
     )
-    .unwrap_or_else(|_| {
-        Err(anyhow::anyhow!(
-            "UIA accelerator scan exceeded {}ms; a UIA provider in the target app is likely unresponsive",
-            SUBTREE_OP_TIMEOUT.as_millis()
-        ))
-    })
 }
 
 fn try_invoke_accelerator_in_window_unbounded(
@@ -661,9 +669,10 @@ fn try_invoke_accelerator_in_window_unbounded(
                     ));
                 }
                 Err(e) => {
-                    matched_failure = Some(format!(
+                    return Err(AcceleratorUnconfirmed(format!(
                         "matched AcceleratorKey `{accelerator}`, but Invoke / Toggle failed: {e}"
-                    ));
+                    ))
+                    .into());
                 }
             }
         }
