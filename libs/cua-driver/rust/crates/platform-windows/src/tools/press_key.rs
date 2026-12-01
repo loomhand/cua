@@ -380,7 +380,7 @@ impl Tool for PressKeyTool {
                 Err(e)     => ToolResult::error(format!("Task error: {e}")),
             };
         }
-        if elem_idx.is_none() {
+        if elem_idx.is_none() && !px_focus {
             if let Some(refusal) =
                 super::impl_::refuse_if_window_unanswered(hwnd, "press_key").await
             {
