@@ -220,7 +220,11 @@ impl Tool for TypeTextTool {
                 }
             }
         };
-        if elem_idx.is_none() && delivery.is_background() {
+        if elem_idx.is_none()
+            && delivery.is_background()
+            && (args.get("x").and_then(Value::as_f64).is_none()
+                || args.get("y").and_then(Value::as_f64).is_none())
+        {
             if let Some(refusal) =
                 super::impl_::refuse_if_window_unanswered(hwnd, "type_text").await
             {
