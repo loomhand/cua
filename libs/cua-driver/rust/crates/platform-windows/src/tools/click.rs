@@ -695,7 +695,8 @@ impl Tool for ClickTool {
                 \n\
                 Try background first. Pixel clicks try UIA Invoke before PostMessage. If neither can \
                 deliver, background_unavailable signals that foreground input may be needed. Foreground \
-                clicks can take focus. debug_image_out is unsupported.".into(),
+                clicks can take focus. A middle click needs delivery_mode:\"foreground\". \
+                debug_image_out is unsupported.".into(),
             input_schema: json!({
                 "type":"object","properties":{
                     "session": cua_driver_core::tool_schema::session_schema(),
@@ -899,6 +900,17 @@ impl Tool for ClickTool {
                     "reason": "Windows modifier clicks require SendInput so the target observes live modifier state"
                 }
             }));
+        }
+        if button == "middle" && delivery.is_background() {
+            return cua_driver_core::delivery::background_unavailable_result(
+                "click: a background middle click is refused on Windows, because UI Automation \
+                 would run the element's default action, a left click. No input was sent. \
+                 Retry with delivery_mode:\"foreground\" to send the middle button through SendInput.",
+                "background_unavailable",
+                "a Windows background click cannot carry the middle button; retry this action \
+                 with delivery_mode:\"foreground\".",
+                json!({ "button": "middle" }),
+            );
         }
         // Optional `action` arg picks among the actions exposed in the
         // accessibility tree. Today this only changes behavior for MSAA
@@ -1300,11 +1312,11 @@ impl Tool for ClickTool {
             if let Some(result) = minimized_element_refusal(hwnd, idx, cx, cy, "clicking") {
                 return result;
             }
-            // delivery_mode:"background" on WinUI3 for double / right / middle: single
+            // delivery_mode:"background" on WinUI3 for double / right: single
             // left falls through to the UIA Invoke path below (already drives
-            // WinUI3). Double-left lands via a double UIA Invoke; right/middle
+            // WinUI3). Double-left lands via a double UIA Invoke; right
             // can't both land and hold the contract → structured error.
-            if delivery.is_background() && (count > 1 || btn == "right" || btn == "middle") {
+            if delivery.is_background() && (count > 1 || btn == "right") {
                 if let Some(r) =
                     winui3_background_gesture(&admitted, pid, hwnd, Some(idx), count, &btn).await
                 {
@@ -1373,7 +1385,7 @@ impl Tool for ClickTool {
             //     different patterns; keep PostMessage for now)
             //   - count > 1 (double-click semantics aren't an Invoke
             //     concept — PostMessage produces the actual WM_LBUTTONDBLCLK)
-            let use_uia_invoke = (btn == "left" || btn == "middle") && count == 1;
+            let use_uia_invoke = btn == "left" && count == 1;
             let result = spawn_blocking({
                 let admitted = admitted.clone();
                 move || -> anyhow::Result<BackgroundElementClick> {
@@ -1610,7 +1622,7 @@ impl Tool for ClickTool {
             // covers plain Win32 without z-order tricks. Neither path
             // moves the OS cursor or activates the receiver.
             //
-            // UIA path runs only for single left/middle clicks —
+            // UIA path runs only for single left clicks —
             // right-click (UIA has no by-coord `ShowContextMenu`) and
             // multi-click (`Invoke()` is single-fire by definition)
             // skip directly to PostMessage.
@@ -1648,11 +1660,11 @@ impl Tool for ClickTool {
                 };
             }
 
-            // delivery_mode:"background" on WinUI3 for double / right / middle (pixel
+            // delivery_mode:"background" on WinUI3 for double / right (pixel
             // path, no element_token → no cached element to UIA-Invoke): these
             // can't both land and hold the contract on WinUI3 (posted input is
             // ignored, the pen injector steals foreground) → structured error.
-            if delivery.is_background() && (count > 1 || btn == "right" || btn == "middle") {
+            if delivery.is_background() && (count > 1 || btn == "right") {
                 if let Some(r) =
                     winui3_background_gesture(&admitted, pid, hwnd, None, count, &btn).await
                 {
@@ -1716,7 +1728,7 @@ impl Tool for ClickTool {
                     Err(error) => ToolResult::error(format!("Task error: {error}")),
                 };
             }
-            let use_uia = (btn == "left" || btn == "middle") && count == 1;
+            let use_uia = btn == "left" && count == 1;
             if use_uia {
                 let outcome = spawn_blocking({
                     let admitted = admitted.clone();
@@ -2231,6 +2243,27 @@ mod click_verify_hit_tests {
                 .as_ref()
                 .map(|s| s["code"].clone());
             assert_eq!(code, Some(serde_json::json!("invalid_arguments")), "{args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_background_middle_click_is_refused_before_any_input() {
+        let tool = ClickTool {
+            state: super::ToolState::new(None),
+        };
+        for args in [
+            serde_json::json!({"pid": 1, "window_id": 2, "x": 10, "y": 10, "button": "middle"}),
+            serde_json::json!({"pid": 1, "window_id": 2, "button": "middle", "delivery_mode": "background"}),
+        ] {
+            let result = tool.invoke(args.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{args}");
+            let structured = result.structured_content.expect("structured refusal");
+            assert_eq!(structured["code"], "background_unavailable", "{args}");
+            assert_eq!(structured["effect"], "refused", "{args}");
+            assert_eq!(
+                structured["escalation"]["recommended"], "foreground",
+                "{args}"
+            );
         }
     }
 }
