@@ -570,17 +570,6 @@ impl Tool for ClickTool {
                 }
             }));
         }
-        if button == "middle" && delivery.is_background() {
-            return cua_driver_core::delivery::background_unavailable_result(
-                "click: a background middle click is refused on Windows, because UI Automation \
-                 would run the element's default action, a left click. No input was sent. \
-                 Retry with delivery_mode:\"foreground\" to send the middle button through SendInput.",
-                "background_unavailable",
-                "a Windows background click cannot carry the middle button; retry this action \
-                 with delivery_mode:\"foreground\".",
-                json!({ "button": "middle" }),
-            );
-        }
         // Optional `action` arg picks among the actions exposed in the
         // accessibility tree. Today this only changes behavior for MSAA
         // BUTTONDROPDOWN: `"expand"` clicks the right-edge (dropdown arrow
@@ -631,6 +620,12 @@ impl Tool for ClickTool {
                 }
             }
         };
+        if button == "middle" && delivery.is_background() {
+            return crate::input::delivery::background_unavailable_error(
+                hwnd,
+                crate::input::delivery::EventKind::MouseClick,
+            );
+        }
         let capture_point = if args.get("capture_id").is_some() {
             if elem_idx.is_some()
                 || x.is_none()
@@ -1912,6 +1907,13 @@ mod click_verify_hit_tests {
             assert_eq!(
                 structured["escalation"]["recommended"], "foreground",
                 "{args}"
+            );
+            let cua_driver_core::protocol::Content::Text { text, .. } = &result.content[0] else {
+                panic!("expected text content for {args}");
+            };
+            assert!(
+                text.contains("on this event kind (mouse_click). Retry this action"),
+                "{text}"
             );
         }
     }
