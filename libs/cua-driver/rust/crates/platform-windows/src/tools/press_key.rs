@@ -265,6 +265,13 @@ impl Tool for PressKeyTool {
         {
             return crate::input::delivery::background_unavailable_error(hwnd, event_kind);
         }
+        if delivery.is_background() && !px_focus {
+            if let Some(refusal) =
+                super::impl_::refuse_if_window_unanswered(hwnd, "press_key").await
+            {
+                return refusal;
+            }
+        }
 
         // The px form's focus click already moved the cursor. Otherwise place
         // a named session's cursor so a keyboard-first session stays visible.
@@ -379,13 +386,6 @@ impl Tool for PressKeyTool {
                 Ok(Err(e)) => crate::typing_turn::foreground_input_error(e),
                 Err(e)     => ToolResult::error(format!("Task error: {e}")),
             };
-        }
-        if elem_idx.is_none() && !px_focus {
-            if let Some(refusal) =
-                super::impl_::refuse_if_window_unanswered(hwnd, "press_key").await
-            {
-                return refusal;
-            }
         }
         let result = tokio::task::spawn_blocking({
             let admitted = admitted.clone();
