@@ -695,7 +695,8 @@ impl Tool for ClickTool {
                 \n\
                 Try background first. Pixel clicks try UIA Invoke before PostMessage. If neither can \
                 deliver, background_unavailable signals that foreground input may be needed. Foreground \
-                clicks can take focus. A middle click needs delivery_mode:\"foreground\". \
+                clicks can take focus. A background window click with middle is refused: pass \
+                delivery_mode:\"foreground\". \
                 debug_image_out is unsupported.".into(),
             input_schema: json!({
                 "type":"object","properties":{
