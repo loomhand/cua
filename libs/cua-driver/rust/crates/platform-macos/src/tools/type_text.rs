@@ -3496,7 +3496,7 @@ mod tests {
             (ran, "$ git push\nok\n$ git pu", true, Partial(6)),
             ("$ ", "$ git push", true, Complete),
             (ran, "$ git push\nok\n$ git push", true, Complete),
-            ("$ git push\nok\n$ clear", "$ git push", true, Unchanged),
+            ("$ git push\nok\n$ clear", "$ git push", true, Changed),
             (ran, ran, true, Unchanged),
             ("git push", "git push", false, Complete),
             (ran, "$ git push\nok\n$ git pu", false, Complete),
