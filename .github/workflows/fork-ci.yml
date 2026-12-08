@@ -25,7 +25,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq pkg-config libx11-dev libxi-dev libxtst-dev libxext-dev libwayland-dev libxkbcommon-dev libdbus-1-dev
+          sudo apt-get install -y -qq pkg-config libx11-dev libxi-dev libxtst-dev libxext-dev libwayland-dev libxkbcommon-dev libdbus-1-dev xvfb
 
       - name: Format
         working-directory: libs/cua-driver/rust
@@ -38,3 +38,7 @@ jobs:
       - name: Linux platform unit tests
         working-directory: libs/cua-driver/rust
         run: cargo test --locked -p platform-linux --lib
+
+      - name: Linux Caps Lock typing test (own Xvfb)
+        working-directory: libs/cua-driver/rust
+        run: cargo test --locked -p platform-linux --lib -- --ignored xtest_typing_keeps_case_under_caps_lock
