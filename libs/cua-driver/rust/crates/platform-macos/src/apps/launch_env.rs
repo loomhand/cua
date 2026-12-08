@@ -3,9 +3,10 @@
 
 //! The environment handed to apps that `launch_app` starts.
 //!
-//! When `NSWorkspaceOpenConfiguration.environment` is left unset,
 //! LaunchServices starts the app with the launching process's own
-//! environment. For an interactive `cua-driver` that is harmless, but a
+//! environment, and `NSWorkspaceOpenConfiguration.environment` only overrides
+//! variables in it: none can be removed. For an interactive `cua-driver` that
+//! is harmless, but a
 //! driver that runs as a daemon, or with a private `HOME` for its own state,
 //! hands that `HOME` and its short service `PATH` to every app it launches.
 //! Apps then look for the user's data in the driver's directory: Safari
@@ -15,8 +16,9 @@
 //! So every launch carries an explicit environment built the way a Finder
 //! launch gets one: identity and home from the user's account record, the
 //! standard system `PATH`, and the per-user temporary directory. A few
-//! locale variables are kept from the driver. Variables the caller passes
-//! to `launch_app` are applied last and always win.
+//! locale variables are kept from the driver, and its other variables are set
+//! empty, except those launchd also gives a Finder launch. Variables the
+//! caller passes to `launch_app` are applied last and always win.
 
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -28,6 +30,24 @@ pub(crate) const STANDARD_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// They carry no secrets or paths, and an app expects the same language
 /// and time zone as the session that launched it.
 const INHERITED_LOCALE_VARS: &[&str] = &["LANG", "LC_ALL", "LC_CTYPE", "TZ"];
+
+const LAUNCHD_VARS: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "PATH",
+    "TMPDIR",
+    "SSH_AUTH_SOCK",
+    "COMMAND_MODE",
+    "SHLVL",
+    "PWD",
+    "_",
+    "XPC_FLAGS",
+    "XPC_SERVICE_NAME",
+    "__CF_USER_TEXT_ENCODING",
+    "__CFBundleIdentifier",
+];
 
 /// Upper bound for the `getpwuid_r` buffer. Real account records are a few
 /// hundred bytes; this only stops an endless `ERANGE` loop.
@@ -56,6 +76,8 @@ pub(crate) struct UserAccount {
 /// * `temp_dir`: the user's private temporary directory, if known.
 /// * `inherited`: reads a variable from the driver's own environment. Only
 ///   the locale variables are read through it.
+/// * `driver_names`: the names in the driver's own environment. Each one
+///   without a default here and outside `LAUNCHD_VARS` is set empty.
 /// * `overrides`: variables the caller asked for explicitly. They replace
 ///   any default with the same name.
 ///
@@ -66,6 +88,7 @@ pub(crate) fn launch_environment(
     account: Option<&UserAccount>,
     temp_dir: Option<&str>,
     inherited: impl Fn(&str) -> Option<String>,
+    driver_names: &[String],
     overrides: &HashMap<String, String>,
 ) -> HashMap<String, String> {
     let mut env = HashMap::new();
@@ -85,6 +108,11 @@ pub(crate) fn launch_environment(
     for name in INHERITED_LOCALE_VARS {
         if let Some(value) = inherited(name).filter(|value| !value.is_empty()) {
             insert_valid(&mut env, name, &value);
+        }
+    }
+    for name in driver_names {
+        if !env.contains_key(name) && !LAUNCHD_VARS.contains(&name.as_str()) {
+            insert_valid(&mut env, name, "");
         }
     }
 
@@ -118,10 +146,14 @@ pub(crate) fn current_user_launch_environment(
             uid, "no usable account record; launching without HOME/USER/LOGNAME/SHELL defaults");
     }
     let temp_dir = user_temp_dir();
+    let driver_names: Vec<String> = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect();
     launch_environment(
         account.as_ref(),
         temp_dir.as_deref(),
         |name| std::env::var(name).ok(),
+        &driver_names,
         overrides,
     )
 }
@@ -249,6 +281,7 @@ mod tests {
             Some(&account()),
             Some("/var/folders/xy/T/"),
             isolated_driver_env,
+            &[],
             &HashMap::new(),
         );
         assert_eq!(env["HOME"], "/Users/alice");
@@ -263,6 +296,31 @@ mod tests {
     }
 
     #[test]
+    fn driver_only_variables_are_set_empty() {
+        let driver = [
+            "SECRET_X",
+            "CUA_DRIVER_EMBEDDED",
+            "TMPDIR",
+            "HOME",
+            "MY_FLAG",
+        ]
+        .map(str::to_owned);
+        let overrides = HashMap::from([("MY_FLAG".to_owned(), "1".to_owned())]);
+        let env = launch_environment(
+            Some(&account()),
+            None,
+            isolated_driver_env,
+            &driver,
+            &overrides,
+        );
+        assert_eq!(env["SECRET_X"], "");
+        assert_eq!(env["CUA_DRIVER_EMBEDDED"], "");
+        assert!(!env.contains_key("TMPDIR"));
+        assert_eq!(env["HOME"], "/Users/alice");
+        assert_eq!(env["MY_FLAG"], "1");
+    }
+
+    #[test]
     fn caller_overrides_win_over_defaults() {
         let overrides = HashMap::from([
             ("HOME".to_owned(), "/tmp/custom-home".to_owned()),
@@ -270,7 +328,7 @@ mod tests {
             ("LANG".to_owned(), "fr_FR.UTF-8".to_owned()),
             ("MY_FLAG".to_owned(), "1".to_owned()),
         ]);
-        let env = launch_environment(Some(&account()), None, isolated_driver_env, &overrides);
+        let env = launch_environment(Some(&account()), None, isolated_driver_env, &[], &overrides);
         assert_eq!(env["HOME"], "/tmp/custom-home");
         assert_eq!(env["PATH"], "/custom/bin:/usr/bin");
         assert_eq!(env["LANG"], "fr_FR.UTF-8");
@@ -280,7 +338,7 @@ mod tests {
 
     #[test]
     fn failed_account_lookup_omits_identity_but_keeps_clean_path() {
-        let env = launch_environment(None, None, isolated_driver_env, &HashMap::new());
+        let env = launch_environment(None, None, isolated_driver_env, &[], &HashMap::new());
         for name in ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR"] {
             assert!(!env.contains_key(name), "{name} should be absent");
         }
@@ -295,6 +353,7 @@ mod tests {
             Some(&account),
             Some(""),
             |name| (name == "TZ").then(String::new),
+            &[],
             &HashMap::new(),
         );
         assert!(!env.contains_key("SHELL"));
@@ -311,7 +370,7 @@ mod tests {
             ("NUL_VALUE".to_owned(), "a\0b".to_owned()),
             ("OK".to_owned(), "fine".to_owned()),
         ]);
-        let env = launch_environment(Some(&account()), None, |_| None, &overrides);
+        let env = launch_environment(Some(&account()), None, |_| None, &[], &overrides);
         assert_eq!(env["OK"], "fine");
         assert!(!env.contains_key(""));
         assert!(!env.contains_key("A=B"));
@@ -325,7 +384,7 @@ mod tests {
             ("HOME".to_owned(), "a\0b".to_owned()),
             ("PATH".to_owned(), "c\0d".to_owned()),
         ]);
-        let env = launch_environment(Some(&account()), None, |_| None, &overrides);
+        let env = launch_environment(Some(&account()), None, |_| None, &[], &overrides);
         assert_eq!(env["HOME"], "/Users/alice");
         assert_eq!(env["PATH"], STANDARD_PATH);
     }
@@ -336,6 +395,7 @@ mod tests {
             Some(&account()),
             None,
             |name| (name == "LANG").then(|| "en\0US".to_owned()),
+            &[],
             &HashMap::new(),
         );
         assert!(!env.contains_key("LANG"));

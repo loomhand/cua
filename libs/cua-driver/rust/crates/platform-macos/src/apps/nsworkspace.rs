@@ -265,13 +265,13 @@ fn build_configuration(
             config.setArguments(&arr);
         }
 
-        // Always set the environment. Left unset, LaunchServices starts the
-        // app with this process's own environment, so a driver running as a
-        // daemon or with a private HOME would hand its HOME and service PATH
-        // to every app. The launch environment is built from the user's
-        // account record instead (see `launch_env`), with the caller's
-        // explicit variables applied last. The driver's environment is never
-        // merged in wholesale: it can carry tokens and API keys.
+        // Always set the environment. LaunchServices starts the app with this
+        // process's own environment and only overrides the variables set
+        // here, so a driver running as a daemon or with a private HOME would
+        // hand its HOME and service PATH to every app. The launch environment
+        // is built from the user's account record instead (see `launch_env`),
+        // with the caller's explicit variables applied last. The driver's
+        // other variables are set empty: they can carry tokens and API keys.
         let environment = super::launch_env::current_user_launch_environment(&cfg.environment);
         let entries: Vec<(&String, &String)> = environment.iter().collect();
         let keys: Vec<Retained<NSString>> =
