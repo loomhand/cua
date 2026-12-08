@@ -361,7 +361,8 @@ impl Tool for ClickTool {
                 full-window space.\n\n\
                 Windows-only convenience: `button: \"left\"|\"right\"|\"middle\"` switches \
                 the mouse button (Swift exposes right-click as a separate `right_click` \
-                tool); `\"middle\"` needs `delivery_mode:\"foreground\"`. `action: \"expand\"` \
+                tool); a background window click with `\"middle\"` is refused: pass \
+                `delivery_mode:\"foreground\"`. `action: \"expand\"` \
                 on an `element_token` opens the element through UIA ExpandCollapsePattern \
                 (the dropdown half of an MSAA split button); other actions use the default \
                 invoke. `debug_image_out` isn't supported yet.".into(),
