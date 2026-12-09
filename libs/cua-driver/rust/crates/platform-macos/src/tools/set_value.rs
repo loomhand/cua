@@ -1953,8 +1953,11 @@ fn dismiss_popup_menu(popup: AXUIElementRef, pid: i32) {
 }
 
 /// Whether pressing `element` would open a Chromium or Electron `<select>`
-/// menu: an `AXPopUpButton` inside web content of a Chromium renderer. The
-/// browser's own toolbar popups have no web-area ancestor and do not match.
+/// menu: an `AXPopUpButton` inside web content of a Chromium renderer that
+/// carries a `<select>`'s option list or selected text. Chromium also maps an
+/// `aria-haspopup` button to `AXPopUpButton`; its menu is drawn in the page and
+/// does not match. The browser's own toolbar popups have no web-area ancestor
+/// and do not match.
 pub(super) fn is_chromium_web_select(pid: i32, window_id: u32, element: AXUIElementRef) -> bool {
     unsafe { copy_string_attr(element, "AXRole") }.as_deref() == Some("AXPopUpButton")
         && super::type_text::is_chromium_embedder(pid)
@@ -1963,6 +1966,28 @@ pub(super) fn is_chromium_web_select(pid: i32, window_id: u32, element: AXUIElem
             Some((element as usize, None)),
             Some(window_id),
         )
+        && is_select_popup(
+            &unsafe { copy_string_attr(element, "AXValue") }.unwrap_or_default(),
+            &child_roles(element),
+        )
+}
+
+fn child_roles(element: AXUIElementRef) -> Vec<String> {
+    unsafe { copy_children(element) }
+        .into_iter()
+        .map(|child| {
+            let role = unsafe { copy_string_attr(child, "AXRole") }.unwrap_or_default();
+            unsafe { CFRelease(child as _) };
+            role
+        })
+        .collect()
+}
+
+fn is_select_popup(value: &str, child_roles: &[String]) -> bool {
+    !value.is_empty()
+        || child_roles
+            .iter()
+            .any(|role| matches!(role.as_str(), "AXMenu" | "AXMenuItem"))
 }
 
 /// Refusal for a background press that would open a Chromium `<select>` menu
@@ -3024,7 +3049,7 @@ mod type_select_tests {
 
 #[cfg(test)]
 mod popup_option_tests {
-    use super::matching_option;
+    use super::{is_select_popup, matching_option};
 
     fn pairs(titles: &[&str]) -> Vec<(String, String)> {
         titles
@@ -3045,6 +3070,26 @@ mod popup_option_tests {
     fn matches_value_when_title_differs() {
         let options = vec![("Duplicate of".to_owned(), "dup".to_owned())];
         assert_eq!(matching_option(&options, "DUP"), Some(0));
+    }
+
+    fn roles(roles: &[&str]) -> Vec<String> {
+        roles.iter().map(|role| (*role).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_select_is_known_by_its_option_list_or_selected_text() {
+        assert!(is_select_popup("Banana", &roles(&["AXMenuItem"])));
+        assert!(is_select_popup("", &roles(&["AXMenu"])));
+        assert!(is_select_popup("", &roles(&["AXMenuItem"])));
+        assert!(is_select_popup("Banana", &[]));
+    }
+
+    #[test]
+    fn a_menu_button_is_not_a_select() {
+        assert!(!is_select_popup("", &roles(&["AXStaticText"])));
+        assert!(!is_select_popup("", &roles(&["AXImage"])));
+        assert!(!is_select_popup("", &roles(&["AXGroup", "AXStaticText"])));
+        assert!(!is_select_popup("", &[]));
     }
 }
 
