@@ -66,11 +66,14 @@ fn skylight_available() -> bool {
 
 /// Hand one stamped event to its transport.
 fn dispatch_mouse_event(route: PostRoute, pid: i32, event: &CGEvent) {
+    let event_ptr = event.as_ptr() as *mut std::ffi::c_void;
+    if route != PostRoute::Hid {
+        crate::input::skylight::stamp_time_if_unset(event_ptr);
+    }
     #[cfg(test)]
     if post_sink::record(route, event) {
         return;
     }
-    let event_ptr = event.as_ptr() as *mut std::ffi::c_void;
     match route {
         PostRoute::SkyLight => {
             crate::input::skylight::post_to_pid(pid as libc::pid_t, event_ptr, false);
@@ -519,7 +522,6 @@ fn click_at_xy_inner_if(
     still_target: &dyn Fn() -> bool,
 ) -> anyhow::Result<bool> {
     let (x, y) = screen;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| anyhow::anyhow!("CGEventSource::new failed"))?;
@@ -528,12 +530,7 @@ fn click_at_xy_inner_if(
 
     // Shared click-group ID (f58) when window_id is known: keeps all pairs
     // in one gesture so WindowServer / Chromium coalesce them correctly.
-    let click_group_id: Option<i64> = wid.map(|_| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos() as i64
-    });
+    let click_group_id: Option<i64> = wid.map(|_| crate::input::skylight::uptime_ns() as i64);
 
     super::keyboard::with_pid_modifier_keys(pid, modifiers, || {
         // Prime the target window's cursor-tracking state with a leading
@@ -826,8 +823,6 @@ fn click_at_xy_chromium_if(
     modifiers: &[&str],
     still_target: &dyn Fn() -> bool,
 ) -> anyhow::Result<bool> {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| anyhow::anyhow!("CGEventSource::new failed"))?;
     let route_plan = chromium_click_route_plan(screen_x, screen_y, win_local_x, win_local_y, count);
@@ -836,10 +831,7 @@ fn click_at_xy_chromium_if(
 
     // All 5 events share the same click-group ID so WindowServer / Chromium
     // treat the sequence as one gesture (Swift: field 58).
-    let click_group_id = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos() as i64;
+    let click_group_id = crate::input::skylight::uptime_ns() as i64;
 
     // Stamp required fields onto a CGEvent.  All captured values are Copy so
     // this closure is Fn (callable multiple times).
@@ -1133,7 +1125,6 @@ where
     F: FnMut(f64, f64),
     G: FnMut() -> bool,
 {
-    use std::time::{SystemTime, UNIX_EPOCH};
     use BackgroundDragEventKind::*;
 
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
@@ -1162,10 +1153,7 @@ where
             2,
         ),
     };
-    let gesture_id = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos() as i64;
+    let gesture_id = crate::input::skylight::uptime_ns() as i64;
     let route = post_route(MousePostMode::SkyLightPreferred, skylight_available());
     let window_id = wid as i64;
 
@@ -1316,8 +1304,6 @@ fn drag_at_xy_window_foreground_observed<F>(
 where
     F: FnMut(f64, f64),
 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     let (cg_button, down_type, dragged_type, up_type, button_number) = match button {
         DragButton::Left => (
             CGMouseButton::Left,
@@ -1341,12 +1327,7 @@ where
             2,
         ),
     };
-    let click_group_id = wid.map(|_| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos() as i64
-    });
+    let click_group_id = wid.map(|_| crate::input::skylight::uptime_ns() as i64);
     let steps = steps.max(1);
     let step_delay_ms = if steps > 1 {
         duration_ms / steps as u64
@@ -1683,8 +1664,6 @@ fn right_click_at_xy_inner(
     modifiers: &[&str],
     button: CGMouseButton,
 ) -> anyhow::Result<()> {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     let (down_type, up_type, button_number) = match button {
         CGMouseButton::Center => (CGEventType::OtherMouseDown, CGEventType::OtherMouseUp, 2),
         _ => (CGEventType::RightMouseDown, CGEventType::RightMouseUp, 1),
@@ -1695,12 +1674,7 @@ fn right_click_at_xy_inner(
     let point = CGPoint::new(x, y);
     let flags = parse_modifier_flags(modifiers);
 
-    let click_group_id: Option<i64> = wid.map(|_| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos() as i64
-    });
+    let click_group_id: Option<i64> = wid.map(|_| crate::input::skylight::uptime_ns() as i64);
 
     post_mouse_moved_primer(
         pid,
@@ -1923,12 +1897,7 @@ pub fn scroll_wheel_at_xy(
         CGPoint::new(screen_x, screen_y),
         window_local,
         wid,
-        Some(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .subsec_nanos() as i64,
-        ),
+        Some(crate::input::skylight::uptime_ns() as i64),
         MousePostMode::Both,
     );
     std::thread::sleep(cua_driver_core::input_pacing::mouse_primer_settle());
@@ -2177,6 +2146,47 @@ mod tests {
     use super::post_sink::{Capture, Posted};
     use super::*;
 
+    extern "C" {
+        fn CGEventGetTimestamp(event: *mut std::ffi::c_void) -> u64;
+    }
+
+    fn timestamp(event: &CGEvent) -> u64 {
+        unsafe { CGEventGetTimestamp(event.as_ptr() as *mut std::ffi::c_void) }
+    }
+
+    fn mouse_down() -> CGEvent {
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).unwrap();
+        CGEvent::new_mouse_event(
+            source,
+            CGEventType::LeftMouseDown,
+            CGPoint::new(1.0, 1.0),
+            CGMouseButton::Left,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_pid_routed_mouse_event_carries_the_current_uptime() {
+        let _capture = Capture::start(false);
+        let event = mouse_down();
+        let before = crate::input::skylight::uptime_ns();
+        dispatch_mouse_event(PostRoute::PublicPid, 1, &event);
+        let after = crate::input::skylight::uptime_ns();
+        let stamped = timestamp(&event);
+        assert!(
+            (before..=after).contains(&stamped),
+            "{stamped} not in {before}..={after}"
+        );
+    }
+
+    #[test]
+    fn a_hid_mouse_event_keeps_its_timestamp() {
+        let _capture = Capture::start(false);
+        let event = mouse_down();
+        dispatch_mouse_event(PostRoute::Hid, 0, &event);
+        assert_eq!(timestamp(&event), 0);
+    }
+
     #[test]
     fn background_middle_click_preserves_exact_window_routing() {
         let capture = Capture::start(true);
@@ -2200,6 +2210,21 @@ mod tests {
     }
 
     #[test]
+    fn a_window_routed_click_carries_the_current_uptime() {
+        let capture = Capture::start(true);
+        let before = crate::input::skylight::uptime_ns() as i64;
+        middle_click_at_xy_with_window_local(1, 100.0, 100.0, 10.0, 10.0, 7, &[]).unwrap();
+        let after = crate::input::skylight::uptime_ns() as i64;
+        for fields in capture.window_routing() {
+            assert!(
+                (before..=after).contains(&fields[3]),
+                "{} not in {before}..={after}",
+                fields[3]
+            );
+        }
+    }
+
+    #[test]
     fn background_middle_click_uses_public_fallback_once() {
         let capture = Capture::start(false);
         middle_click_at_xy_with_window_local(1, 100.0, 100.0, 10.0, 10.0, 7, &[]).unwrap();
@@ -2217,7 +2242,11 @@ mod tests {
     fn window_less_middle_click_keeps_window_routing_unset() {
         let capture = Capture::start(true);
         middle_click_at_xy(1, 100.0, 100.0, &[]).unwrap();
-        assert_eq!(capture.window_routing(), [[0; 4]; 3]);
+        let routing = capture.window_routing();
+        assert_eq!(routing.len(), 3);
+        for fields in &routing {
+            assert_eq!(&fields[..3], &[0, 0, 0]);
+        }
         assert_eq!(
             capture.posted(),
             [
