@@ -530,8 +530,6 @@ fn click_at_xy_inner_if(
     let point = CGPoint::new(x, y);
     let flags = parse_modifier_flags(modifiers);
 
-    // Shared click-group ID (f58) when window_id is known: keeps all pairs
-    // in one gesture so WindowServer / Chromium coalesce them correctly.
     let click_group_id: Option<i64> = wid.map(|_| crate::input::skylight::uptime_ns() as i64);
 
     super::keyboard::with_pid_modifier_keys(pid, modifiers, || {
@@ -653,7 +651,7 @@ pub fn prepare_background_pixel_click(pid: i32, wid: u32) -> bool {
 ///  - f7  = 3  (NSEventSubtypeTouch)
 ///  - f40 = target pid   (Chromium synthetic-event filter)
 ///  - f51 / f91 / f92 = CGWindowID (window routing)
-///  - f58 = constant click-group ID across all events (gesture coalescing)
+///  - f58 = event timestamp, one uptime value across all events
 ///  - `CGEventSetWindowLocation` per-event: the window-local point, as
 ///    WindowServer stamps a real click; the off-screen primer keeps (-1, -1)
 ///
@@ -922,8 +920,6 @@ fn post_background_click_route_plan_if(
     let flags = parse_modifier_flags(modifiers);
     let window_id = wid as i64;
 
-    // All events share the same click-group ID so WindowServer / target views
-    // treat the sequence as one gesture (Swift: field 58).
     let click_group_id = crate::input::skylight::uptime_ns() as i64;
 
     // Stamp required fields onto a CGEvent.  All captured values are Copy so
@@ -943,7 +939,7 @@ fn post_background_click_route_plan_if(
             set(91, window_id); // kCGMouseEventWindowUnderMousePointer
             set(92, window_id); // kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent
         }
-        set(58, click_group_id); // click-group ID (gesture coalescing)
+        set(58, click_group_id); // event timestamp
         crate::input::skylight::set_window_location(
             ptr,
             step.skylight_window_location.0,
@@ -1184,7 +1180,7 @@ impl BackgroundDragStep {
 /// This is the background click route stretched over a gesture: every event
 /// is posted to the process (SkyLight `SLEventPostToPid`, or the public
 /// per-pid API only when the SPI is absent), carries the exact window in the
-/// routing fields (f51/f91/f92), the target pid (f40) and one gesture ID
+/// routing fields (f51/f91/f92), the target pid (f40) and one timestamp
 /// (f58), and is stamped with its own location: window-local on macOS 27+,
 /// using `window_origin` (the window's screen origin), the screen point
 /// before. The hardware pointer is never
@@ -1839,7 +1835,7 @@ fn right_click_at_xy_inner(
 /// - f3  = `button_number`  (kCGMouseEventButtonNumber: 0=left, 1=right, 2=middle)
 /// - f7  = 3                (kCGMouseEventSubtype = NSEventSubtypeTouch)
 /// - f51 = window_id        (windowNumber, NSEvent bridge equivalent)
-/// - f58 = click_group_id   (gesture coalescing across pairs)
+/// - f58 = click_group_id   (event timestamp)
 /// - f91 = window_id        (kCGMouseEventWindowUnderMousePointer)
 /// - f92 = window_id        (kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent)
 ///
@@ -1900,7 +1896,7 @@ fn post_mouse_event_with_mode(
         set(3, button_number); // kCGMouseEventButtonNumber (0=left, 1=right, 2=middle)
         set(7, subtype); // kCGMouseEventSubtype (touch for clicks, normal for drags)
         set(51, window_id); // windowNumber
-        set(58, cgid); // click-group ID (gesture coalescing)
+        set(58, cgid); // event timestamp
         set(91, window_id); // kCGMouseEventWindowUnderMousePointer
         set(92, window_id); // kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent
     }
@@ -2259,12 +2255,10 @@ mod tests {
     use super::post_sink::{Capture, Posted};
     use super::*;
 
-    extern "C" {
-        fn CGEventGetTimestamp(event: *mut std::ffi::c_void) -> u64;
-    }
-
     fn timestamp(event: &CGEvent) -> u64 {
-        unsafe { CGEventGetTimestamp(event.as_ptr() as *mut std::ffi::c_void) }
+        unsafe {
+            crate::input::skylight::CGEventGetTimestamp(event.as_ptr() as *mut std::ffi::c_void)
+        }
     }
 
     fn mouse_down() -> CGEvent {
