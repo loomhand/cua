@@ -1983,7 +1983,7 @@ fn parse_modifier_flags(modifiers: &[&str]) -> CGEventFlags {
 /// event would have been handed to. Nothing is posted while a capture is
 /// active, so the tests need no window server, target app, or TCC grant.
 #[cfg(test)]
-mod post_sink {
+pub(super) mod post_sink {
     use super::PostRoute;
     use core_graphics::event::{CGEvent, EventField};
     use std::cell::RefCell;
@@ -2027,12 +2027,12 @@ mod post_sink {
         static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     }
 
-    pub(super) struct Capture;
+    pub(in crate::input) struct Capture;
 
     impl Capture {
         /// Start capturing on this thread, with the SkyLight SPI reported as
         /// present or absent.
-        pub(super) fn start(skylight_available: bool) -> Self {
+        pub(in crate::input) fn start(skylight_available: bool) -> Self {
             STATE.with(|state| {
                 *state.borrow_mut() = Some(State {
                     skylight_available,
@@ -2069,7 +2069,7 @@ mod post_sink {
             })
         }
 
-        pub(super) fn window_routing(&self) -> Vec<[i64; 4]> {
+        pub(in crate::input) fn window_routing(&self) -> Vec<[i64; 4]> {
             STATE.with(|state| state.borrow().as_ref().unwrap().window_routing.clone())
         }
 
