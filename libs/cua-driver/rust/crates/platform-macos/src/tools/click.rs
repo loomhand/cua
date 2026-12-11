@@ -695,7 +695,7 @@ fn def() -> &'static ToolDef {
             A popup press waits up to 1 s for items and leaves the menu open. Prefer set_value for a \
             known choice. Background presses that would raise a web select or covered popup are \
             refused (select_menu_would_raise_window or background_unavailable with \
-            popup_menu_would_raise_window). A menu button can raise its window. It waits for 3 s of \
+            popup_menu_would_raise_window), except a page's aria-haspopup button (Chrome, Electron), whose menu the page draws. A menu button can raise its window. It waits for 3 s of \
             keyboard and button inactivity and 0.5 s of pointer inactivity. After 8 s, user_busy means \
             nothing was sent.".into(),
         input_schema: serde_json::json!({

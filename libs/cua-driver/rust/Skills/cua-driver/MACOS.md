@@ -608,12 +608,15 @@ Opening a menu in a background app (a popup button, a `<select>`, a
 context menu) brings the app's window above the user's window as the menu
 appears, and no client can stop that. Cua Driver can put the user's window
 back, but only a frame or two later, so the user still sees the window
-jump. In the background, Cua Driver therefore never opens a menu in a
-window that another app's window covers:
+jump. In the background, Cua Driver therefore never opens a menu that
+would raise a window another app's window covers:
 
 - A web `<select>` in Chrome or an Electron app: `set_value` types the
   option's text into the closed control and the menu never opens. A
   `click` on it is refused (`select_menu_would_raise_window`).
+- A page's `aria-haspopup` button in Chrome or an Electron app: it is not
+  refused, since the page draws its menu, so no window is raised. A
+  `click`, `right_click` or `press_key` on it goes through.
 - A native popup button (`AXPopUpButton`): AppKit lists its items only
   while the menu is open. `set_value` chooses the item by typing its title
   into the closed popup (AppKit type-select) when the app takes it, and

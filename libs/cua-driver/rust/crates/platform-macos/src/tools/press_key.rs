@@ -26,6 +26,7 @@ use crate::focus_guard;
 use crate::window_change_detector::WindowChangeDetector;
 use cua_driver_core::security_prompt::PromptInput;
 
+use super::set_value::PopupKind;
 use super::ToolState;
 
 pub struct PressKeyTool {
@@ -243,9 +244,12 @@ fn key_may_open_background_popup(
     !foreground && !pixel_form && crate::input::keyboard::opens_popup_menu(key, modifiers)
 }
 
-/// Refusal for a key that would open the menu of a closed popup button in a
-/// window another app covers. The popup is the addressed element, or without
-/// an `element_token` the window's focused element.
+fn key_refused(kind: PopupKind, menu_would_raise: impl FnOnce() -> bool) -> bool {
+    kind != PopupKind::WebMenuButton && menu_would_raise()
+}
+
+/// Refusal for a key opening the menu of a closed popup button (the addressed element, or the
+/// window's focused element) in a window another app covers, except a page `aria-haspopup` button.
 fn popup_key_refusal(
     pid: i32,
     window_id: u32,
@@ -260,11 +264,13 @@ fn popup_key_refusal(
             true,
         ),
     };
-    let refusal = (unsafe { copy_string_attr(element, "AXRole") }.as_deref()
-        == Some("AXPopUpButton")
-        && !super::set_value::popup_menu_is_open(element)
-        && crate::key_focus_guard::menu_open_would_raise(pid, window_id))
-    .then(|| {
+    let refused = super::set_value::popup_kind(pid, window_id, element).is_some_and(|kind| {
+        key_refused(kind, || {
+            !super::set_value::popup_menu_is_open(element)
+                && crate::key_focus_guard::menu_open_would_raise(pid, window_id)
+        })
+    });
+    let refusal = refused.then(|| {
         let current = unsafe { copy_string_attr(element, "AXValue") }.unwrap_or_default();
         let label = super::menu_raise::label(element);
         let target = match element_index {
@@ -331,7 +337,7 @@ fn def() -> &'static ToolDef {
             \n\
             An element_token focuses that element first. target_focus_unconfirmed means no key was \
             sent. On covered popup buttons, background up, down, space or return can fail with \
-            background_unavailable (popup_menu_would_raise_window). Use set_value for the option. A \
+            background_unavailable (popup_menu_would_raise_window), except a page's aria-haspopup button. Use set_value for the option. A \
             native AX value or selection change confirms the key. Otherwise the effect is \
             unverifiable.".into(),
         input_schema: serde_json::json!({
@@ -798,6 +804,14 @@ impl Tool for PressKeyTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_on_a_page_menu_button_under_another_window_is_not_refused() {
+        assert!(!key_refused(PopupKind::WebMenuButton, || true));
+        assert!(key_refused(PopupKind::WebSelect, || true));
+        assert!(key_refused(PopupKind::Native, || true));
+        assert!(!key_refused(PopupKind::Native, || false));
+    }
 
     #[test]
     fn the_oracle_returns_on_the_first_changed_read() {
