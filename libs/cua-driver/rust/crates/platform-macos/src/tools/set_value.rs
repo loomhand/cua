@@ -1857,7 +1857,7 @@ pub(super) fn is_chromium_web_select(pid: i32, window_id: u32, element: AXUIElem
         )
         && is_select_popup(
             &unsafe { copy_string_attr(element, "AXValue") }.unwrap_or_default(),
-            &child_roles(element),
+            || child_roles(element),
         )
 }
 
@@ -1872,9 +1872,9 @@ fn child_roles(element: AXUIElementRef) -> Vec<String> {
         .collect()
 }
 
-fn is_select_popup(value: &str, child_roles: &[String]) -> bool {
+fn is_select_popup(value: &str, child_roles: impl FnOnce() -> Vec<String>) -> bool {
     !value.is_empty()
-        || child_roles
+        || child_roles()
             .iter()
             .any(|role| matches!(role.as_str(), "AXMenu" | "AXMenuItem"))
 }
@@ -2171,18 +2171,17 @@ mod popup_option_tests {
 
     #[test]
     fn a_select_is_known_by_its_option_list_or_selected_text() {
-        assert!(is_select_popup("Banana", &roles(&["AXMenuItem"])));
-        assert!(is_select_popup("", &roles(&["AXMenu"])));
-        assert!(is_select_popup("", &roles(&["AXMenuItem"])));
-        assert!(is_select_popup("Banana", &[]));
+        assert!(is_select_popup("", || roles(&["AXMenu"])));
+        assert!(is_select_popup("", || roles(&["AXMenuItem"])));
+        assert!(is_select_popup("Banana", || unreachable!()));
     }
 
     #[test]
     fn a_menu_button_is_not_a_select() {
-        assert!(!is_select_popup("", &roles(&["AXStaticText"])));
-        assert!(!is_select_popup("", &roles(&["AXImage"])));
-        assert!(!is_select_popup("", &roles(&["AXGroup", "AXStaticText"])));
-        assert!(!is_select_popup("", &[]));
+        assert!(!is_select_popup("", || roles(&["AXStaticText"])));
+        assert!(!is_select_popup("", || roles(&["AXImage"])));
+        assert!(!is_select_popup("", || roles(&["AXGroup", "AXStaticText"])));
+        assert!(!is_select_popup("", Vec::new));
     }
 }
 
