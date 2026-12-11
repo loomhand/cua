@@ -243,6 +243,10 @@ fn key_may_open_background_popup(
     !foreground && !pixel_form && crate::input::keyboard::opens_popup_menu(key, modifiers)
 }
 
+fn key_refused(menu_would_raise: impl FnOnce() -> bool, page_drawn: impl FnOnce() -> bool) -> bool {
+    menu_would_raise() && !page_drawn()
+}
+
 /// Refusal for a key that would open the menu of a closed popup button in a
 /// window another app covers. The popup is the addressed element, or without
 /// an `element_token` the window's focused element.
@@ -263,7 +267,10 @@ fn popup_key_refusal(
     let refusal = (unsafe { copy_string_attr(element, "AXRole") }.as_deref()
         == Some("AXPopUpButton")
         && !super::set_value::popup_menu_is_open(element)
-        && crate::key_focus_guard::menu_open_would_raise(pid, window_id))
+        && key_refused(
+            || crate::key_focus_guard::menu_open_would_raise(pid, window_id),
+            || super::set_value::is_page_drawn_dropdown(pid, window_id, element),
+        ))
     .then(|| {
         let current = unsafe { copy_string_attr(element, "AXValue") }.unwrap_or_default();
         let label = super::menu_raise::label(element);
@@ -336,7 +343,7 @@ fn def() -> &'static ToolDef {
             \n\
             An element_token focuses that element first. target_focus_unconfirmed means no key was \
             sent. On covered popup buttons, background up, down, space or return can fail with \
-            background_unavailable (popup_menu_would_raise_window). Use set_value for the option. A \
+            background_unavailable (popup_menu_would_raise_window), except a page-drawn dropdown. Use set_value for the option. A \
             native AX value or selection change confirms the key. Otherwise the effect is \
             unverifiable.".into(),
         input_schema: serde_json::json!({
@@ -803,6 +810,13 @@ impl Tool for PressKeyTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_into_a_page_drawn_dropdown_is_not_refused() {
+        assert!(!key_refused(|| true, || true));
+        assert!(key_refused(|| true, || false));
+        assert!(!key_refused(|| false, || unreachable!()));
+    }
 
     #[test]
     fn the_oracle_returns_on_the_first_changed_read() {

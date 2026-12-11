@@ -2080,6 +2080,10 @@ fn is_chromium_web_popup(pid: i32, window_id: u32, element: AXUIElementRef) -> b
         )
 }
 
+pub(super) fn is_page_drawn_dropdown(pid: i32, window_id: u32, element: AXUIElementRef) -> bool {
+    is_chromium_web_popup(pid, window_id, element) && !popup_has_menu_children(element)
+}
+
 /// Refusal for a background press that would open a Chromium `<select>` menu
 /// (CUA-1795). Opening it orders the browser window above the user's window
 /// for at least a frame, which undoing afterwards cannot hide; `set_value`
