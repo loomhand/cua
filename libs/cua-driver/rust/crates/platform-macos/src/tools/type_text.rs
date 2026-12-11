@@ -3353,16 +3353,13 @@ mod tests {
     #[test]
     fn a_locked_send_to_a_terminal_names_the_terminal_emulator() {
         let terminal = locked_outcome(true, 0);
-        assert_eq!(
-            terminal.detail,
-            " via CGEvent (terminal emulator, 0ms delay)"
-        );
+        assert_eq!(terminal.detail, keystroke_detail("CGEvent", true, 0));
         assert_eq!(terminal.path, PATH_KEY_EVENTS);
         assert!(!terminal.verified);
         assert_eq!(terminal.delivered_chars, None);
         assert_eq!(
             locked_outcome(false, 30).detail,
-            " via CGEvent (30ms delay)"
+            keystroke_detail("CGEvent", false, 30)
         );
     }
 

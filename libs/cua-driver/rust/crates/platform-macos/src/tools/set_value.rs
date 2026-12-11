@@ -1845,11 +1845,8 @@ fn dismiss_popup_menu(popup: AXUIElementRef, pid: i32) {
 }
 
 /// Whether pressing `element` would open a Chromium or Electron `<select>`
-/// menu: an `AXPopUpButton` inside web content of a Chromium renderer that
-/// carries a `<select>`'s option list or selected text. Chromium also maps an
-/// `aria-haspopup` button to `AXPopUpButton`; its menu is drawn in the page and
-/// does not match. The browser's own toolbar popups have no web-area ancestor
-/// and do not match.
+/// menu: a web-content `AXPopUpButton` with a `<select>`'s option list or
+/// selected text, which an `aria-haspopup` button and a toolbar popup lack.
 pub(super) fn is_chromium_web_select(pid: i32, window_id: u32, element: AXUIElementRef) -> bool {
     unsafe { copy_string_attr(element, "AXRole") }.as_deref() == Some("AXPopUpButton")
         && super::type_text::is_chromium_embedder(pid)

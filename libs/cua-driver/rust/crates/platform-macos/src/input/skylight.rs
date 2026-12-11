@@ -735,11 +735,12 @@ pub(super) fn prepare_post_to_pid(
     Some(post_fn)
 }
 
+extern "C" {
+    pub(super) fn CGEventGetTimestamp(event: *mut c_void) -> u64;
+    fn CGEventSetTimestamp(event: *mut c_void, timestamp: u64);
+}
+
 pub(super) fn stamp_time_if_unset(event_ptr: *mut c_void) {
-    extern "C" {
-        fn CGEventGetTimestamp(event: *mut c_void) -> u64;
-        fn CGEventSetTimestamp(event: *mut c_void, timestamp: u64);
-    }
     unsafe {
         if CGEventGetTimestamp(event_ptr) == 0 {
             CGEventSetTimestamp(event_ptr, uptime_ns());
@@ -1751,18 +1752,14 @@ fn preserves_exact_existing_focus(
 
 #[cfg(test)]
 mod tests {
+    use foreign_types::ForeignType;
+
     use super::{
         focus_failure_hint_from, foreground_turn, make_key_window_record, note_post_status,
         preserves_exact_existing_focus, reset_windowserver_connection_invalid_for_test,
         sibling_holds_focus, windowserver_connection_invalid, WINDOWSERVER_INVALID_CONNECTION,
     };
     use crate::ax::exact_target::AxWindowId;
-    use foreign_types::ForeignType;
-
-    extern "C" {
-        fn CGEventGetTimestamp(event: *mut std::ffi::c_void) -> u64;
-        fn CGEventSetTimestamp(event: *mut std::ffi::c_void, timestamp: u64);
-    }
 
     fn key_down() -> core_graphics::event::CGEvent {
         use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
@@ -1777,7 +1774,7 @@ mod tests {
         let before = super::uptime_ns();
         let _ = super::prepare_post_to_pid(std::process::id() as libc::pid_t, ptr, false);
         let after = super::uptime_ns();
-        let stamped = unsafe { CGEventGetTimestamp(ptr) };
+        let stamped = unsafe { super::CGEventGetTimestamp(ptr) };
         assert!(
             (before..=after).contains(&stamped),
             "{stamped} not in {before}..={after}"
@@ -1788,9 +1785,9 @@ mod tests {
     fn a_prepared_event_keeps_a_timestamp_it_has() {
         let event = key_down();
         let ptr = event.as_ptr() as *mut std::ffi::c_void;
-        unsafe { CGEventSetTimestamp(ptr, 42) };
+        unsafe { super::CGEventSetTimestamp(ptr, 42) };
         let _ = super::prepare_post_to_pid(std::process::id() as libc::pid_t, ptr, false);
-        assert_eq!(unsafe { CGEventGetTimestamp(ptr) }, 42);
+        assert_eq!(unsafe { super::CGEventGetTimestamp(ptr) }, 42);
     }
 
     #[test]
