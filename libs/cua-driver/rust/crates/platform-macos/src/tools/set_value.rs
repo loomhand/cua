@@ -1947,21 +1947,43 @@ fn dismiss_popup_menu(popup: AXUIElementRef, pid: i32) {
     }
 }
 
-/// Whether pressing `element` would open a Chromium or Electron `<select>`
-/// menu: a web-content `AXPopUpButton` with a `<select>`'s option list or
-/// selected text, which an `aria-haspopup` button and a toolbar popup lack.
-pub(super) fn is_chromium_web_select(pid: i32, window_id: u32, element: AXUIElementRef) -> bool {
-    unsafe { copy_string_attr(element, "AXRole") }.as_deref() == Some("AXPopUpButton")
-        && super::type_text::is_chromium_embedder(pid)
-        && super::type_text::target_in_web_area(
+/// A page's `<select>` menu raises the browser window, a page's `aria-haspopup` button draws its
+/// menu in the page and raises none, and a native popup's menu raises its window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PopupKind {
+    WebSelect,
+    WebMenuButton,
+    Native,
+}
+
+/// The kind of `element`, or `None` when it is not an `AXPopUpButton`.
+pub(super) fn popup_kind(pid: i32, window_id: u32, element: AXUIElementRef) -> Option<PopupKind> {
+    if unsafe { copy_string_attr(element, "AXRole") }.as_deref() != Some("AXPopUpButton") {
+        return None;
+    }
+    if !super::type_text::is_chromium_embedder(pid)
+        || !super::type_text::target_in_web_area(
             pid,
             Some((element as usize, None)),
             Some(window_id),
         )
-        && is_select_popup(
-            &unsafe { copy_string_attr(element, "AXValue") }.unwrap_or_default(),
-            || child_roles(element),
-        )
+    {
+        return Some(PopupKind::Native);
+    }
+    let value = unsafe { copy_string_attr(element, "AXValue") }.unwrap_or_default();
+    Some(if is_select_popup(&value, || child_roles(element)) {
+        PopupKind::WebSelect
+    } else {
+        PopupKind::WebMenuButton
+    })
+}
+
+pub(super) fn click_refused(kind: PopupKind, menu_would_raise: impl FnOnce() -> bool) -> bool {
+    match kind {
+        PopupKind::WebSelect => true,
+        PopupKind::WebMenuButton => false,
+        PopupKind::Native => menu_would_raise(),
+    }
 }
 
 fn child_roles(element: AXUIElementRef) -> Vec<String> {
@@ -2040,28 +2062,28 @@ impl std::error::Error for PopupMenuWouldRaise {}
 
 /// Refusal for a background press or show-menu on `element` when it would
 /// open a popup menu that raises the window: a Chromium `<select>` always
-/// (its window stays raised), any other popup button while another app's
-/// window covers its window.
+/// (its window stays raised), a native popup button while another app's
+/// window is higher in z-order, a page's `aria-haspopup` button never.
 pub(super) fn background_popup_open_refusal(
     pid: i32,
     window_id: u32,
     element_index: Option<usize>,
     element: AXUIElementRef,
 ) -> Option<cua_driver_core::protocol::ToolResult> {
-    if unsafe { copy_string_attr(element, "AXRole") }.as_deref() != Some("AXPopUpButton") {
+    let kind = popup_kind(pid, window_id, element)?;
+    if !click_refused(kind, || {
+        !popup_menu_is_open(element)
+            && crate::key_focus_guard::menu_open_would_raise(pid, window_id)
+    }) {
         return None;
     }
-    if is_chromium_web_select(pid, window_id, element) {
+    if kind == PopupKind::WebSelect {
         return Some(chromium_select_open_refusal(
             pid,
             window_id,
             element_index,
             element,
         ));
-    }
-    if popup_menu_is_open(element) || !crate::key_focus_guard::menu_open_would_raise(pid, window_id)
-    {
-        return None;
     }
     let current = unsafe { copy_string_attr(element, "AXValue") }.unwrap_or_default();
     Some(super::menu_raise::refusal(
@@ -3041,7 +3063,7 @@ mod type_select_tests {
 
 #[cfg(test)]
 mod popup_option_tests {
-    use super::{is_select_popup, matching_option};
+    use super::{click_refused, is_select_popup, matching_option, PopupKind};
 
     fn pairs(titles: &[&str]) -> Vec<(String, String)> {
         titles
@@ -3081,6 +3103,14 @@ mod popup_option_tests {
         assert!(!is_select_popup("", || roles(&["AXImage"])));
         assert!(!is_select_popup("", || roles(&["AXGroup", "AXStaticText"])));
         assert!(!is_select_popup("", Vec::new));
+    }
+
+    #[test]
+    fn a_click_on_a_page_menu_button_under_another_window_is_not_refused() {
+        assert!(!click_refused(PopupKind::WebMenuButton, || true));
+        assert!(click_refused(PopupKind::WebSelect, || false));
+        assert!(click_refused(PopupKind::Native, || true));
+        assert!(!click_refused(PopupKind::Native, || false));
     }
 }
 
