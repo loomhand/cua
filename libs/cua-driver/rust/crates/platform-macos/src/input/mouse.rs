@@ -190,7 +190,7 @@ pub fn click_at_xy_desktop_with_modifiers_preserving_cursor(
 }
 
 /// Global HID left click at a point the cursor was already moved to with
-/// [`warp_cursor_for_click`], so nothing waits between the caller's last
+/// [`warp_and_prime_for_click`], so nothing waits between the caller's last
 /// check and the mouse-down.
 pub fn click_at_warped_xy_desktop(
     prompt: PromptInput,
@@ -209,6 +209,14 @@ pub fn warp_cursor_for_click(x: f64, y: f64) {
     // warped point, not the pre-warp one.
     unsafe { CGAssociateMouseAndMouseCursorPosition(true) };
     std::thread::sleep(std::time::Duration::from_millis(40));
+}
+
+pub fn warp_and_prime_for_click(prompt: PromptInput, x: f64, y: f64) -> anyhow::Result<()> {
+    crate::security_prompt::refuse_point(prompt, x, y)?;
+    warp_cursor_for_click(x, y);
+    post_pointer_moved(CGPoint::new(x, y))?;
+    std::thread::sleep(cua_driver_core::input_pacing::mouse_primer_settle());
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -261,23 +269,25 @@ fn click_at_xy_desktop_inner(
         warp_cursor_for_click(x, y);
     }
     let result = super::keyboard::with_global_modifier_keys(modifiers, |flags| {
-        // The warp posts no mouse event, so a view that arms a control on
-        // pointer movement (Blender's buttons, other hover-gated custom views)
-        // never sees the pointer arrive and ignores the press. Post one
-        // MouseMoved at the target first, as a physical mouse would, so AppKit
-        // re-evaluates tracking areas there. With modifiers it follows the
-        // physical modifier keys, so the modified mouseDown preserves the
-        // existing selection.
-        let moved = CGEvent::new_mouse_event(
-            source.clone(),
-            CGEventType::MouseMoved,
-            point,
-            CGMouseButton::Left,
-        )
-        .map_err(|_| anyhow::anyhow!("CGEvent::new_mouse_event(move) failed"))?;
-        moved.set_flags(flags);
-        dispatch_mouse_event(PostRoute::Hid, 0, &moved);
-        std::thread::sleep(cua_driver_core::input_pacing::mouse_primer_settle());
+        if !warped {
+            // The warp posts no mouse event, so a view that arms a control on
+            // pointer movement (Blender's buttons, other hover-gated custom views)
+            // never sees the pointer arrive and ignores the press. Post one
+            // MouseMoved at the target first, as a physical mouse would, so AppKit
+            // re-evaluates tracking areas there. With modifiers it follows the
+            // physical modifier keys, so the modified mouseDown preserves the
+            // existing selection.
+            let moved = CGEvent::new_mouse_event(
+                source.clone(),
+                CGEventType::MouseMoved,
+                point,
+                CGMouseButton::Left,
+            )
+            .map_err(|_| anyhow::anyhow!("CGEvent::new_mouse_event(move) failed"))?;
+            moved.set_flags(flags);
+            dispatch_mouse_event(PostRoute::Hid, 0, &moved);
+            std::thread::sleep(cua_driver_core::input_pacing::mouse_primer_settle());
+        }
 
         for pair_index in 0..count.max(1) {
             let down = CGEvent::new_mouse_event(source.clone(), down_ty, point, btn)
@@ -2989,7 +2999,7 @@ mod tests {
     fn hid_pointer_primitives_send_nothing_onto_a_security_prompt() {
         use crate::security_prompt::{fixture::PromptShown, PromptProtected};
         type Primitive = fn(PromptInput) -> anyhow::Result<()>;
-        let primitives: [(&str, Primitive); 8] = [
+        let primitives: [(&str, Primitive); 9] = [
             ("click_at_xy_desktop", |prompt| {
                 click_at_xy_desktop(prompt, 5.0, 5.0, 1, "left")
             }),
@@ -3014,6 +3024,9 @@ mod tests {
             }),
             ("click_at_warped_xy_desktop", |prompt| {
                 click_at_warped_xy_desktop(prompt, 5.0, 5.0, 1)
+            }),
+            ("warp_and_prime_for_click", |prompt| {
+                warp_and_prime_for_click(prompt, 5.0, 5.0)
             }),
             ("scroll_wheel_desktop", |prompt| {
                 scroll_wheel_desktop(prompt, 5.0, 5.0, -12, 0, 1)
