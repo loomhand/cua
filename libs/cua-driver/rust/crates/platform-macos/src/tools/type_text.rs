@@ -770,6 +770,7 @@ fn incomplete_result(outcome: &TypeTextOutcome, char_count: usize) -> ToolResult
                 "recommended": "verify_state",
                 "reason": "The keys were sent but the field showed no change, so it may lag or not echo them. Read the field before deciding whether to type again; do not retry blindly."
             },
+            "hint": "Read the field before deciding whether to type again; do not retry blindly.",
         }));
     }
     ToolResult::error(format!(
@@ -3304,6 +3305,34 @@ mod tests {
         assert_eq!(partial["retryable"], true);
         assert_eq!(partial["retry_from_character"], 2);
         assert_eq!(partial["effect"], "partial");
+    }
+
+    #[test]
+    fn a_send_the_field_showed_no_change_for_does_not_say_type_only_the_rest() {
+        let mut unchanged = incomplete_result(
+            &TypeTextOutcome {
+                detail: String::new(),
+                path: PATH_KEY_EVENTS,
+                verified: false,
+                delivered_chars: Some(0),
+            },
+            5,
+        );
+        cua_driver_core::recovery_hint::annotate(
+            "type_text",
+            &cua_driver_core::recovery_hint::Seed::from_args(&serde_json::json!({})),
+            &mut unchanged,
+        );
+        let cua_driver_core::protocol::Content::Text { text, .. } = &unchanged.content[0] else {
+            panic!("a text reply");
+        };
+        assert!(!text.contains("type only the missing rest"), "{text}");
+        assert!(
+            text.ends_with(
+                "\nNext: Read the field before deciding whether to type again; do not retry blindly."
+            ),
+            "{text}"
+        );
     }
 
     #[test]
