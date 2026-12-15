@@ -2067,7 +2067,7 @@ fn type_text_in_key_window(
         // foregrounding occurred (no window, or SPIs unavailable) these were
         // background keystrokes and `path` must say so honestly.
         return Ok(TypeTextDelivery::Typed(TypeTextOutcome {
-            detail: format!(" via foreground keystrokes ({delay_ms}ms delay)"),
+            detail: keystroke_detail("foreground keystrokes", is_terminal_target, delay_ms),
             path: if fronted {
                 PATH_KEY_EVENTS_FG
             } else {
@@ -2098,7 +2098,7 @@ fn type_text_in_key_window(
             None,
         )?;
         return Ok(TypeTextDelivery::Typed(TypeTextOutcome {
-            detail: format!(" via CGEvent (terminal emulator, {delay_ms}ms delay)"),
+            detail: keystroke_detail("CGEvent", true, delay_ms),
             path: PATH_KEY_EVENTS,
             verified,
             delivered_chars,
@@ -2401,7 +2401,7 @@ fn type_text_in_key_window(
         None,
     )?;
     Ok(TypeTextDelivery::Typed(TypeTextOutcome {
-        detail: format!(" via CGEvent ({delay_ms}ms delay)"),
+        detail: keystroke_detail("CGEvent", false, delay_ms),
         path: PATH_KEY_EVENTS,
         verified,
         delivered_chars,
@@ -2422,6 +2422,15 @@ fn unconfirmed_ax_write(progress: Option<TypedProgress>, target: &str) -> Option
         verified: false,
         delivered_chars,
     })
+}
+
+fn keystroke_detail(via: &str, is_terminal_target: bool, delay_ms: u64) -> String {
+    let terminal = if is_terminal_target {
+        "terminal emulator, "
+    } else {
+        ""
+    };
+    format!(" via {via} ({terminal}{delay_ms}ms delay)")
 }
 
 /// The text view an `AXValue` insert writes to.
@@ -2494,7 +2503,8 @@ fn kitty_delivery(view: Option<&impl AxTextView>, text: &str) -> KittyDelivery {
             std::thread::sleep(DELIVERY_DRAIN_POLL_INTERVAL);
         };
     KittyDelivery::Ax(TypeTextOutcome {
-        detail: " via AXValue (kitty commits it to the terminal as typed text)".to_string(),
+        detail: " via AXValue (terminal emulator, kitty commits it to the terminal as typed text)"
+            .to_string(),
         path: PATH_AX,
         verified: landed,
         delivered_chars: landed.then(|| text.chars().count()),
@@ -3653,6 +3663,30 @@ mod tests {
         assert_eq!(
             locked_outcome(false, 30).detail,
             " via CGEvent (30ms delay)"
+        );
+    }
+
+    #[test]
+    fn every_terminal_route_names_the_terminal_emulator() {
+        let view = fake(crate::ax::bindings::kAXErrorSuccess);
+        let KittyDelivery::Ax(kitty) = kitty_delivery(Some(&view), "git status") else {
+            panic!("an applied kitty write fell back to keys");
+        };
+        assert_eq!(
+            kitty.detail,
+            " via AXValue (terminal emulator, kitty commits it to the terminal as typed text)"
+        );
+        assert_eq!(
+            keystroke_detail("CGEvent", true, 0),
+            " via CGEvent (terminal emulator, 0ms delay)"
+        );
+        assert_eq!(
+            keystroke_detail("foreground keystrokes", true, 30),
+            " via foreground keystrokes (terminal emulator, 30ms delay)"
+        );
+        assert_eq!(
+            keystroke_detail("CGEvent", false, 0),
+            " via CGEvent (0ms delay)"
         );
     }
 
