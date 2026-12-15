@@ -68,7 +68,8 @@ async fn verified_hit_click(
                 let Some((at, hit)) = crate::uia::windows_enum::element_centre_and_hit(
                     element,
                     crate::input::position_cursor_for_click,
-                )?
+                )
+                .map_err(|()| PostError::Sent(String::new()))?
                 else {
                     return Ok(None);
                 };
