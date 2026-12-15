@@ -721,7 +721,7 @@ fn def() -> &'static ToolDef {
                     "description": "Mouse button. Default left."
                 },
                 "count":         { "type": "integer", "description": "Click count (pixel path, or element path with verify_hit). Default 1." },
-                "verify_hit":    { "type": "boolean", "description": "With element_token: bring the element's window to the front, hit-test the element's centre, and post a left pixel click there only when the hit element is this element or inside it; otherwise refuse with hit_mismatch and send nothing. Default false." },
+                "verify_hit":    { "type": "boolean", "description": "With element_token: bring the element's window to the front, hit-test the element's centre, and post a left pixel click there only when the hit element is this element or inside it; otherwise refuse with hit_mismatch and send no click. Default false." },
                 "modifier": {
                     "type": "array",
                     "items": { "type": "string" },
@@ -2394,18 +2394,12 @@ async fn verified_hit_click(
         crate::cursor::overlay::animate_cursor_to(cursor_key.clone(), x, y).await;
         state.cursor_registry.update_position(&cursor_key, x, y);
     }
-    let checked = tokio::task::spawn_blocking(move || {
+    let checked = spawn_blocking(move || {
         let target = element.as_ptr() as AXUIElementRef;
         checked_click(
             || super::bring_to_front::activate_exact_window_blocking(pid, wid),
-            || {
-                // SAFETY: `element` holds a +1 reference on `target` for this closure.
-                let Some((x, y)) = (unsafe { element_screen_center(target) }) else {
-                    return Ok(None);
-                };
-                crate::input::mouse::warp_cursor_for_click(x, y);
-                Ok(Some((x, y)))
-            },
+            // SAFETY: `element` holds a +1 reference on `target` for this closure.
+            || primed_centre(prompt, unsafe { element_screen_center(target) }),
             |(x, y)| hit_at(target, x, y),
             |(x, y)| {
                 if !element.observed_identity_is_current() {
@@ -2436,6 +2430,17 @@ async fn verified_hit_click(
         Ok(Err(refusal)) => refusal,
         Err(e) => ToolResult::error(format!("task error: {e}")),
     }
+}
+
+fn primed_centre(
+    prompt: PromptInput,
+    centre: Option<(f64, f64)>,
+) -> Result<Option<(f64, f64)>, PostError> {
+    let Some((x, y)) = centre else {
+        return Ok(None);
+    };
+    crate::input::mouse::warp_and_prime_for_click(prompt, x, y).map_err(post_error)?;
+    Ok(Some((x, y)))
 }
 
 fn post_error(e: anyhow::Error) -> PostError {
@@ -3439,6 +3444,40 @@ fn validate_click_action(action: &str, element_actions: Option<&[String]>) -> an
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_verify_hit_centre_under_a_security_prompt_returns_the_prompt_refusal() {
+        let _prompt = crate::security_prompt::fixture::PromptShown::start();
+        let ran = std::cell::Cell::new(false);
+        let out = checked_click(
+            || true,
+            || primed_centre(PromptInput::Refuse, Some((5.0, 5.0))),
+            |_| {
+                ran.set(true);
+                Hit::Target
+            },
+            |_| {
+                ran.set(true);
+                Ok(())
+            },
+        );
+        let refused = serde_json::to_value(out.expect_err("a refusal")).unwrap();
+        let code = &refused["structuredContent"]["refusal"]["code"];
+        assert_eq!(
+            code,
+            cua_driver_core::security_prompt::SECURITY_PROMPT_PROTECTED,
+            "{refused}"
+        );
+        for other in [
+            cua_driver_core::hit_check::HIT_MISMATCH,
+            cua_driver_core::hit_check::FOREGROUND_UNAVAILABLE,
+            cua_driver_core::hit_check::HIT_CHECK_UNAVAILABLE,
+        ] {
+            assert_ne!(code, other);
+            assert_ne!(&refused["structuredContent"]["code"], other);
+        }
+        assert!(!ran.get());
+    }
 
     #[test]
     fn middle_click_result_reports_dispatch_without_verifying_focus_or_effect() {

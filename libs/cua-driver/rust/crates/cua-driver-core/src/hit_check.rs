@@ -33,12 +33,12 @@ pub enum Hit {
 }
 
 /// Fronts the target's window, reads the target's centre (`Ok(None)` when it
-/// has none on the screen, `Err` when the read fails), hit-tests there and
+/// has none on the screen, `Err` when the read fails or refuses), hit-tests there and
 /// posts the click, back to back with nothing awaited between them; the point
-/// clicked, or the refusal when nothing was sent.
+/// clicked, or the refusal when no click was sent.
 pub fn checked_click<P: Copy + std::fmt::Debug>(
     front: impl FnOnce() -> bool,
-    centre: impl FnOnce() -> Result<Option<P>, ()>,
+    centre: impl FnOnce() -> Result<Option<P>, PostError>,
     hit: impl FnOnce(P) -> Hit,
     post: impl FnOnce(P) -> Result<(), PostError>,
 ) -> Result<P, ToolResult> {
@@ -58,10 +58,10 @@ pub fn checked_click<P: Copy + std::fmt::Debug>(
                     .to_owned(),
             ))
         }
-        Err(()) => {
-            return Err(hit_refusal(
-                HIT_CHECK_UNAVAILABLE,
-                "click.verify_hit: reading the element's centre failed; nothing was sent."
+        Err(PostError::Refused(refusal)) => return Err(*refusal),
+        Err(PostError::Sent(_)) => {
+            return Err(unavailable(
+                "click.verify_hit: reading the element's centre failed; no click was sent."
                     .to_owned(),
             ))
         }
@@ -72,15 +72,14 @@ pub fn checked_click<P: Copy + std::fmt::Debug>(
             return Err(hit_refusal(
                 HIT_MISMATCH,
                 format!(
-                    "click.verify_hit: the element on top at {at:?} is not the target element or inside it; nothing was sent."
+                    "click.verify_hit: the element on top at {at:?} is not the target element or inside it; no click was sent."
                 ),
             ))
         }
         Hit::Unavailable => {
-            return Err(hit_refusal(
-                HIT_CHECK_UNAVAILABLE,
-                format!("click.verify_hit: the hit test at {at:?} failed; nothing was sent."),
-            ))
+            return Err(unavailable(format!(
+                "click.verify_hit: the hit test at {at:?} failed; no click was sent."
+            )))
         }
     }
     post(at).map_err(|e| match e {
@@ -124,6 +123,16 @@ pub fn hit_refusal(code: &str, message: String) -> ToolResult {
         "effect": "refused",
         "refusal": { "code": code, "message": message },
     }))
+}
+
+fn unavailable(message: String) -> ToolResult {
+    match crate::desktop_state::Dispatch::current().check() {
+        Err(e) => hit_refusal(
+            "input_interrupted",
+            format!("click.verify_hit: {e}; no click was sent."),
+        ),
+        Ok(()) => hit_refusal(HIT_CHECK_UNAVAILABLE, message),
+    }
 }
 
 #[cfg(test)]
@@ -238,9 +247,64 @@ mod tests {
         };
         let gone = checked_click(|| true, || Ok(None), |_| Hit::Target, post);
         assert_eq!(code(&gone), serde_json::json!(HIT_MISMATCH));
-        let unread = checked_click(|| true, || Err(()), |_| Hit::Target, post);
+        let unread = checked_click(
+            || true,
+            || Err(PostError::Sent(String::new())),
+            |_| Hit::Target,
+            post,
+        );
         assert_eq!(code(&unread), serde_json::json!(HIT_CHECK_UNAVAILABLE));
         assert!(!posted.get());
+    }
+
+    #[tokio::test]
+    async fn a_check_stopped_before_its_move_names_the_interruption_and_sends_nothing() {
+        let post = |_: (i32, i32)| -> Result<(), PostError> { panic!("posted") };
+        let (unread, missed) = crate::desktop_state::request(async {
+            crate::desktop_state::Dispatch::current().interrupt("target opened a modal window");
+            (
+                checked_click(
+                    || true,
+                    || Err(PostError::Sent(String::new())),
+                    |_| Hit::Target,
+                    post,
+                ),
+                checked_click(|| true, || Ok(Some((3, 4))), |_| Hit::Unavailable, post),
+            )
+        })
+        .await
+        .unwrap();
+        for out in [unread, missed] {
+            assert_eq!(code(&out), serde_json::json!("input_interrupted"));
+            let text = serde_json::to_string(&out.expect_err("a refusal")).unwrap();
+            assert!(
+                text.contains("click.verify_hit: input interrupted: target opened a modal window; no click was sent."),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_centre_step_that_refuses_returns_its_own_refusal_and_sends_nothing() {
+        let refusal = || hit_refusal("prompt", "no click was sent".to_owned());
+        let steps = std::cell::RefCell::new(Vec::new());
+        let out = checked_click(
+            || true,
+            || Err::<Option<(i32, i32)>, _>(PostError::Refused(Box::new(refusal()))),
+            |_| {
+                steps.borrow_mut().push("hit");
+                Hit::Target
+            },
+            |_| {
+                steps.borrow_mut().push("post");
+                Ok(())
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(out.expect_err("a refusal")).unwrap(),
+            serde_json::to_value(refusal()).unwrap()
+        );
+        assert!(steps.into_inner().is_empty());
     }
 
     #[test]
@@ -281,7 +345,7 @@ mod tests {
 
     #[test]
     fn a_post_refused_before_sending_returns_its_own_refusal() {
-        let refusal = hit_refusal("prompt", "nothing was sent".to_owned());
+        let refusal = hit_refusal("prompt", "no click was sent".to_owned());
         let (out, steps) = run(
             true,
             Hit::Target,

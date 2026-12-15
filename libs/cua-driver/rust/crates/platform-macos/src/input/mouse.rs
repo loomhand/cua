@@ -222,7 +222,7 @@ pub fn click_at_xy_desktop_with_modifiers_preserving_cursor(
 }
 
 /// Global HID left click at a point the cursor was already moved to with
-/// [`warp_cursor_for_click`], so nothing waits between the caller's last
+/// [`warp_and_prime_for_click`], so nothing waits between the caller's last
 /// check and the mouse-down.
 pub fn click_at_warped_xy_desktop(
     prompt: PromptInput,
@@ -242,17 +242,6 @@ pub fn click_at_warped_xy_desktop(
     )
 }
 
-/// Warp the hardware cursor to a screen point and let it settle, as a desktop
-/// click does before its mouse-down.
-pub fn warp_cursor_for_click(x: f64, y: f64) {
-    if Dispatch::current().admit().is_err() {
-        return;
-    }
-    if let Ok(source) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) {
-        warp_and_settle(&source, CGPoint::new(x, y));
-    }
-}
-
 fn warp_and_settle(source: &CGEventSource, point: CGPoint) {
     let _ = warp_cursor(point);
     // Re-couple cursor + mouse-delta so the synthesized click hit-tests at the
@@ -270,6 +259,18 @@ fn warp_and_settle(source: &CGEventSource, point: CGPoint) {
         || started.elapsed(),
         std::thread::sleep,
     );
+}
+
+pub fn warp_and_prime_for_click(prompt: PromptInput, x: f64, y: f64) -> anyhow::Result<()> {
+    crate::security_prompt::refuse_point(prompt, x, y)?;
+    Dispatch::current().admit()?;
+    if let Ok(source) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) {
+        warp_and_settle(&source, CGPoint::new(x, y));
+    }
+    Dispatch::current().admit()?;
+    post_pointer_moved(CGPoint::new(x, y))?;
+    std::thread::sleep(cua_driver_core::input_pacing::mouse_primer_settle());
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -322,24 +323,26 @@ fn click_at_xy_desktop_inner(
         warp_and_settle(&source, point);
     }
     let result = super::keyboard::with_global_modifier_keys(modifiers, |flags| {
-        // The warp posts no mouse event, so a view that arms a control on
-        // pointer movement (Blender's buttons, other hover-gated custom views)
-        // never sees the pointer arrive and ignores the press. Post one
-        // MouseMoved at the target first, as a physical mouse would, so AppKit
-        // re-evaluates tracking areas there. With modifiers it follows the
-        // physical modifier keys, so the modified mouseDown preserves the
-        // existing selection.
-        let moved = CGEvent::new_mouse_event(
-            source.clone(),
-            CGEventType::MouseMoved,
-            point,
-            CGMouseButton::Left,
-        )
-        .map_err(|_| anyhow::anyhow!("CGEvent::new_mouse_event(move) failed"))?;
-        moved.set_flags(flags);
-        Dispatch::current().admit()?;
-        dispatch_mouse_event(PostRoute::Hid, 0, &moved);
-        std::thread::sleep(cua_driver_core::input_pacing::mouse_primer_settle());
+        if !warped {
+            // The warp posts no mouse event, so a view that arms a control on
+            // pointer movement (Blender's buttons, other hover-gated custom views)
+            // never sees the pointer arrive and ignores the press. Post one
+            // MouseMoved at the target first, as a physical mouse would, so AppKit
+            // re-evaluates tracking areas there. With modifiers it follows the
+            // physical modifier keys, so the modified mouseDown preserves the
+            // existing selection.
+            let moved = CGEvent::new_mouse_event(
+                source.clone(),
+                CGEventType::MouseMoved,
+                point,
+                CGMouseButton::Left,
+            )
+            .map_err(|_| anyhow::anyhow!("CGEvent::new_mouse_event(move) failed"))?;
+            moved.set_flags(flags);
+            Dispatch::current().admit()?;
+            dispatch_mouse_event(PostRoute::Hid, 0, &moved);
+            std::thread::sleep(cua_driver_core::input_pacing::mouse_primer_settle());
+        }
 
         before_down()?;
 
@@ -3151,7 +3154,7 @@ mod tests {
     fn hid_pointer_primitives_send_nothing_onto_a_security_prompt() {
         use crate::security_prompt::{fixture::PromptShown, PromptProtected};
         type Primitive = fn(PromptInput) -> anyhow::Result<()>;
-        let primitives: [(&str, Primitive); 8] = [
+        let primitives: [(&str, Primitive); 9] = [
             ("click_at_xy_desktop", |prompt| {
                 click_at_xy_desktop(prompt, 5.0, 5.0, 1, "left")
             }),
@@ -3176,6 +3179,9 @@ mod tests {
             }),
             ("click_at_warped_xy_desktop", |prompt| {
                 click_at_warped_xy_desktop(prompt, 5.0, 5.0, 1)
+            }),
+            ("warp_and_prime_for_click", |prompt| {
+                warp_and_prime_for_click(prompt, 5.0, 5.0)
             }),
             ("scroll_wheel_desktop", |prompt| {
                 scroll_wheel_desktop(prompt, 5.0, 5.0, -12, 0, 1)

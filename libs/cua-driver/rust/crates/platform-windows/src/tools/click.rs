@@ -53,6 +53,7 @@ async fn verified_hit_click(
         return refusal;
     }
     let sent = spawn_blocking(move || {
+        let dispatch = cua_driver_core::desktop_state::Dispatch::current();
         let found = std::cell::Cell::new(None);
         checked_click(
             || unsafe {
@@ -64,8 +65,9 @@ async fn verified_hit_click(
             || {
                 let Some((at, hit)) = crate::uia::windows_enum::element_centre_and_hit(
                     element,
-                    crate::input::position_cursor_for_click,
-                )?
+                    move |x, y| dispatch.run(|| crate::input::position_cursor_for_click(x, y)),
+                )
+                .map_err(|()| PostError::Sent(String::new()))?
                 else {
                     return Ok(None);
                 };
