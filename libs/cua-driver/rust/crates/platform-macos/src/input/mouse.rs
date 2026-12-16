@@ -21,6 +21,11 @@ use core_graphics::{
 use cua_driver_core::security_prompt::PromptInput;
 use foreign_types::ForeignType;
 
+const WARP_SETTLE_CAP: std::time::Duration = std::time::Duration::from_millis(40);
+const WARP_POLL: std::time::Duration = std::time::Duration::from_millis(2);
+const WARP_STABLE: std::time::Duration = std::time::Duration::from_millis(15);
+const WARP_TOLERANCE: f64 = 0.5;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MousePostMode {
     /// Post the same event through SkyLight and again through the public API.
@@ -204,11 +209,31 @@ pub fn click_at_warped_xy_desktop(
 /// Warp the hardware cursor to a screen point and let it settle, as a desktop
 /// click does before its mouse-down.
 pub fn warp_cursor_for_click(x: f64, y: f64) {
-    let _ = warp_cursor(CGPoint::new(x, y));
+    let point = CGPoint::new(x, y);
+    let _ = warp_cursor(point);
     // Re-couple cursor + mouse-delta so the synthesized click hit-tests at the
     // warped point, not the pre-warp one.
     unsafe { CGAssociateMouseAndMouseCursorPosition(true) };
-    std::thread::sleep(std::time::Duration::from_millis(40));
+    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok();
+    let started = std::time::Instant::now();
+    cua_driver_core::input_pacing::wait_until_stable(
+        WARP_SETTLE_CAP,
+        WARP_POLL,
+        WARP_STABLE,
+        || {
+            source
+                .as_ref()
+                .and_then(|source| CGEvent::new(source.clone()).ok())
+                .is_some_and(|event| cursor_at(event.location(), point))
+        },
+        || started.elapsed(),
+        std::thread::sleep,
+    );
+}
+
+fn cursor_at(location: CGPoint, target: CGPoint) -> bool {
+    (location.x - target.x).abs() <= WARP_TOLERANCE
+        && (location.y - target.y).abs() <= WARP_TOLERANCE
 }
 
 pub fn warp_and_prime_for_click(prompt: PromptInput, x: f64, y: f64) -> anyhow::Result<()> {
@@ -3186,6 +3211,17 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("window_id"));
         assert!(capture.posted().is_empty());
+    }
+
+    #[test]
+    fn a_warp_has_landed_once_the_cursor_reads_within_half_a_point_of_the_target() {
+        let target = CGPoint::new(100.25, 200.75);
+        assert!(cursor_at(target, target));
+        assert!(cursor_at(CGPoint::new(100.5, 200.5), target));
+        assert!(cursor_at(CGPoint::new(99.75, 201.25), target));
+        assert!(!cursor_at(CGPoint::new(101.0, 200.75), target));
+        assert!(!cursor_at(CGPoint::new(100.25, 199.0), target));
+        assert!(!cursor_at(CGPoint::new(0.0, 0.0), target));
     }
 }
 
