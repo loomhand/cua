@@ -93,7 +93,15 @@ fn synthetic_focus_route_result(
 ) -> Option<ToolResult> {
     match route {
         Ok(Ok(written)) => synthetic_focus_write_result(written, delivery, delivered),
-        Ok(Err(error)) if write_started => Some(atspi_text_outcome_unknown(delivery, &error)),
+        Ok(Err(error)) if write_started => Some(super::impl_::atspi_outcome_unknown(
+            format!(
+                "type_text: the Qt5 AT-SPI write had started, but {error}; whether the text \
+                 landed is unknown. Read the field back (get_window_state) before typing again."
+            ),
+            cua_driver_core::action_record::ActionTransport::LinuxAtSpiValue,
+            delivery,
+            Some(error.to_string()),
+        )),
         _ => None,
     }
 }
@@ -190,7 +198,12 @@ async fn a_qt5_write_that_runs_out_of_time_after_it_started_ends_the_call() {
     let wire = serde_json::to_value(&unknown).unwrap();
     assert_eq!(wire["structuredContent"]["effect"], "unverifiable");
     let text = wire["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("Qt5 type_text did not complete"), "{text}");
+    assert!(
+        text.starts_with(
+            "type_text: the Qt5 AT-SPI write had started, but foreground_timeout: Qt5 type_text did not complete"
+        ),
+        "{text}"
+    );
 
     let (next, wrote) = route(Duration::from_millis(600)).await;
     assert!(

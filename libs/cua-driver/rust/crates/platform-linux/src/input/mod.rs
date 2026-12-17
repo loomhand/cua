@@ -6078,13 +6078,14 @@ impl Drop for RemappedKeycode<'_> {
             self.conn.get_input_focus()?.reply()?;
             Ok(())
         });
+        if restored.is_ok() {
+            return;
+        }
         let Some(action) = action::current().filter(|action| action.is_abandoned()) else {
             return;
         };
-        if restored.is_err() {
-            if let Err(error) = send_abandoned(action, restore) {
-                tracing::warn!("restoring a spare keycode of an abandoned call failed: {error:#}");
-            }
+        if let Err(error) = send_abandoned(action, restore) {
+            tracing::warn!("restoring a spare keycode of an abandoned call failed: {error:#}");
         }
     }
 }
