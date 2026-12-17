@@ -5157,6 +5157,37 @@ mod admission_tests {
     }
 
     #[test]
+    fn a_spare_keycode_borrowed_by_an_abandoned_call_is_restored() {
+        let (_server, display) = xvfb();
+        let _display = crate::test_env::x11_display(&display);
+        let (observer, _) = RustConnection::connect(Some(&display)).unwrap();
+        let action = action::Action::new(Duration::from_secs(60));
+        let _bound = action::bind(action.clone());
+        let (conn, _) = connect_x11_for_input().unwrap();
+        let mut mapping = conn.get_keyboard_mapping(8, 248).unwrap().reply().unwrap();
+        let keysym = mpx_keyboard::keysym_for_char('\u{4e2d}');
+        let (keycode, guard) = keycode_for_keysym(&conn, &mut mapping, keysym, "test").unwrap();
+        let mapped = || {
+            let reply = observer
+                .get_keyboard_mapping(keycode, 1)
+                .unwrap()
+                .reply()
+                .unwrap();
+            reply.keysyms.contains(&keysym)
+        };
+        assert!(
+            guard.is_some() && mapped(),
+            "the keysym did not borrow a spare keycode"
+        );
+        action.abandon();
+        drop(guard);
+        assert!(
+            !mapped(),
+            "the abandoned call left the spare keycode remapped"
+        );
+    }
+
+    #[test]
     fn a_synthetic_key_sends_its_releases_without_waiting_for_admission() {
         let (_server, display) = xvfb();
         let _display = crate::test_env::x11_display(&display);
@@ -6037,13 +6068,25 @@ pub(crate) struct RemappedKeycode<'a> {
 
 impl Drop for RemappedKeycode<'_> {
     fn drop(&mut self) {
-        let _ = self.conn.change_keyboard_mapping(
-            1,
-            self.keycode,
-            self.keysyms_per_keycode,
-            &self.original_keysyms,
-        );
-        let _ = self.conn.get_input_focus().map(|cookie| cookie.reply());
+        let (keycode, per) = (self.keycode, self.keysyms_per_keycode);
+        let original = std::mem::take(&mut self.original_keysyms);
+        let restore = move |conn: &RustConnection| -> Result<()> {
+            conn.change_keyboard_mapping(1, keycode, per, &original)?;
+            Ok(())
+        };
+        let restored = restore(self.conn).and_then(|()| {
+            self.conn.get_input_focus()?.reply()?;
+            Ok(())
+        });
+        if restored.is_ok() {
+            return;
+        }
+        let Some(action) = action::current().filter(|action| action.is_abandoned()) else {
+            return;
+        };
+        if let Err(error) = send_abandoned(action, restore) {
+            tracing::warn!("restoring a spare keycode of an abandoned call failed: {error:#}");
+        }
     }
 }
 
