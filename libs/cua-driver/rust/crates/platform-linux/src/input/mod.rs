@@ -4806,7 +4806,7 @@ fn send_key_to_target(
         conn.send_event(false, window, event_mask, event)
     };
 
-    let mut state_bits = press_synthetic(&conn, send_key_event, &modifier_keycodes, keycode)?;
+    let mut state_bits = press_synthetic(send_key_event, &modifier_keycodes, keycode)?;
     let state = KeyButMask::from(state_bits);
     // Otherwise X11 receives both transitions together after the sleep.
     conn.flush()?;
@@ -4839,7 +4839,6 @@ fn send_key_to_target(
 }
 
 fn press_synthetic<C>(
-    conn: &RustConnection,
     send_key_event: impl Fn(u8, u8, KeyButMask, EventMask) -> Result<C, x11rb::errors::ConnectionError>,
     modifiers: &[(u8, KeyButMask)],
     keycode: u8,
@@ -4868,7 +4867,6 @@ fn press_synthetic<C>(
                 );
                 state_bits &= !u16::from(modifier_mask);
             }
-            settle_synthetic_events(conn);
             return Err(error);
         }
         state_bits |= u16::from(mask);
@@ -5196,25 +5194,24 @@ mod admission_tests {
         sent.unwrap();
     }
 
-    #[test]
-    fn a_synthetic_key_press_refused_past_the_deadline_releases_the_modifiers_pressed_before_it() {
-        let (_server, display) = xvfb();
-        let (conn, screen) = RustConnection::connect(Some(&display)).unwrap();
-        let root = conn.setup().roots[screen].root;
-        let window = event_window(&conn, screen, EventMask::KEY_PRESS | EventMask::KEY_RELEASE);
-        let modmap = conn.get_modifier_mapping().unwrap().reply().unwrap();
+    fn refuse_ctrl_a(sender: &RustConnection, screen: usize, window: Window) -> u8 {
+        let root = sender.setup().roots[screen].root;
+        let modmap = sender.get_modifier_mapping().unwrap().reply().unwrap();
         let kpm = modmap.keycodes_per_modifier() as usize;
         let ctrl = modmap.keycodes[2 * kpm..3 * kpm]
             .iter()
             .copied()
             .find(|&k| k != 0)
             .unwrap();
-        let mapping = conn.get_keyboard_mapping(8, 248).unwrap().reply().unwrap();
+        let mapping = sender
+            .get_keyboard_mapping(8, 248)
+            .unwrap()
+            .reply()
+            .unwrap();
         let (key, _) = char_to_keycode_shift(&mapping, 'a' as u32).unwrap();
         let budget = Duration::from_millis(200);
         let _bound = action::bind(action::Action::new(budget));
         let refused = press_synthetic(
-            &conn,
             |response_type, detail, state, event_mask| {
                 let event = KeyPressEvent {
                     response_type,
@@ -5231,7 +5228,7 @@ mod admission_tests {
                     state,
                     same_screen: true,
                 };
-                let sent = conn.send_event(false, window, event_mask, event);
+                let sent = sender.send_event(false, window, event_mask, event);
                 if response_type == KEY_PRESS_EVENT && detail == ctrl {
                     sleep(budget);
                 }
@@ -5245,18 +5242,45 @@ mod admission_tests {
             foreground::error_code(&refused),
             Some(foreground::CODE_TIMEOUT)
         );
-        let keys: Vec<(u8, u8)> = queued_events(&conn)
+        ctrl
+    }
+
+    fn queued_keys(conn: &RustConnection) -> Vec<(u8, u8)> {
+        queued_events(conn)
             .into_iter()
             .filter_map(|event| match event {
                 Event::KeyPress(press) => Some((KEY_PRESS_EVENT, press.detail)),
                 Event::KeyRelease(release) => Some((KEY_RELEASE_EVENT, release.detail)),
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn a_synthetic_key_press_refused_past_the_deadline_releases_the_modifiers_pressed_before_it() {
+        let (_server, display) = xvfb();
+        let (conn, screen) = RustConnection::connect(Some(&display)).unwrap();
+        let window = event_window(&conn, screen, EventMask::KEY_PRESS | EventMask::KEY_RELEASE);
+        let ctrl = refuse_ctrl_a(&conn, screen, window);
         assert_eq!(
-            keys,
+            queued_keys(&conn),
             [(KEY_PRESS_EVENT, ctrl), (KEY_RELEASE_EVENT, ctrl)],
             "the refused key press left Ctrl pressed in the target"
+        );
+    }
+
+    #[test]
+    fn a_synthetic_key_press_refused_on_a_full_keymap_sends_the_target_nothing() {
+        let (_server, display) = xvfb();
+        let (conn, screen) = RustConnection::connect(Some(&display)).unwrap();
+        let window = event_window(&conn, screen, EventMask::KEY_PRESS | EventMask::KEY_RELEASE);
+        let (sender, _) = RustConnection::connect(Some(&display)).unwrap();
+        refuse_ctrl_a(&sender, screen, window);
+        drop(sender);
+        let keys = queued_keys(&conn);
+        assert!(
+            keys.is_empty(),
+            "the refused chord reached the target: {keys:?}"
         );
     }
 }
