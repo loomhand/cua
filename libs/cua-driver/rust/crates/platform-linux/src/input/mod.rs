@@ -3771,6 +3771,30 @@ impl Delivered {
         Ok(sent)
     }
 
+    fn press_keys(
+        &mut self,
+        conn: &RustConnection,
+        keycodes: impl IntoIterator<Item = u8>,
+    ) -> Result<()> {
+        use x11rb::protocol::xtest::ConnectionExt as _;
+        let pressed = keycodes.into_iter().try_for_each(|keycode| {
+            self.press(KEY_PRESS_EVENT, keycode, || {
+                conn.xtest_fake_input(KEY_PRESS_EVENT, keycode, 0, x11rb::NONE, 0, 0, 0)
+            })
+            .map(drop)
+        });
+        if pressed.is_err() {
+            let _ = self.release_held(conn);
+            if conn
+                .get_input_focus()
+                .is_ok_and(|cookie| cookie.reply().is_ok())
+            {
+                self.confirmed();
+            }
+        }
+        pressed
+    }
+
     /// The release of the latest held `detail` pressed by `kind + 1` went out.
     fn released(&mut self, release: u8, detail: u8) {
         if let Some(press) = self
@@ -4275,11 +4299,10 @@ fn type_text_xtest(conn: &RustConnection, text: &str, pacing: TypePacing) -> Res
             client.borrow_mut().record_recipient(keycode);
             let pacing = client.borrow().pacing_for(keycode, pacing);
             let mut delivered = Delivered::default();
-            for kc in needs_shift.then_some(shift_kc).into_iter().chain([keycode]) {
-                delivered.press(KEY_PRESS_EVENT, kc, || {
-                    conn.xtest_fake_input(KEY_PRESS_EVENT, kc, 0, x11rb::NONE, 0, 0, 0)
-                })?;
-            }
+            delivered.press_keys(
+                conn,
+                needs_shift.then_some(shift_kc).into_iter().chain([keycode]),
+            )?;
             if !pacing.hold().is_zero() {
                 conn.flush()?;
                 pause_unless_zero(pacing.hold());
@@ -4435,16 +4458,14 @@ pub fn send_key_xtest(key: &str, modifiers: &[&str]) -> Result<()> {
 
     // Press modifiers (+ auto-Shift), tap the key, release in reverse order.
     let mut delivered = Delivered::default();
-    for kc in mod_keycodes
-        .iter()
-        .copied()
-        .chain(auto_shift_kc)
-        .chain([keycode])
-    {
-        delivered.press(KEY_PRESS_EVENT, kc, || {
-            conn.xtest_fake_input(KEY_PRESS_EVENT, kc, 0, x11rb::NONE, 0, 0, 0)
-        })?;
-    }
+    delivered.press_keys(
+        &conn,
+        mod_keycodes
+            .iter()
+            .copied()
+            .chain(auto_shift_kc)
+            .chain([keycode]),
+    )?;
     // Flush modifiers and key-down before measuring the delivered hold interval.
     conn.flush()?;
     crate::interaction::pause(Duration::from_millis(KEY_DELAY_MS));
@@ -4910,6 +4931,31 @@ pub(crate) fn key_name_to_keysym(key: &str) -> Result<u32> {
 mod admission_tests {
     use super::*;
 
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn xvfb() -> (Server, String) {
+        use std::io::{BufRead, BufReader};
+        let mut server = Server(
+            std::process::Command::new("Xvfb")
+                .args(["-displayfd", "1", "-nolisten", "tcp"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("install xvfb to run X11 input tests"),
+        );
+        let mut number = String::new();
+        BufReader::new(server.0.stdout.take().unwrap())
+            .read_line(&mut number)
+            .unwrap();
+        (server, format!(":{}", number.trim()))
+    }
+
     #[test]
     fn an_x11_send_past_its_action_is_refused_before_it_is_queued() {
         let action = action::Action::new(Duration::from_secs(60));
@@ -4924,27 +4970,7 @@ mod admission_tests {
 
     #[test]
     fn a_drag_abandoned_after_its_press_still_releases_the_button() {
-        use std::io::{BufRead, BufReader};
-        struct Server(std::process::Child);
-        impl Drop for Server {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let mut server = Server(
-            std::process::Command::new("Xvfb")
-                .args(["-displayfd", "1", "-nolisten", "tcp"])
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("install xvfb to run X11 input tests"),
-        );
-        let mut number = String::new();
-        BufReader::new(server.0.stdout.take().unwrap())
-            .read_line(&mut number)
-            .unwrap();
-        let display = format!(":{}", number.trim());
+        let (_server, display) = xvfb();
         let _display = crate::test_env::x11_display(&display);
         let action = action::Action::new(Duration::from_secs(60));
         let dragging = {
@@ -4971,6 +4997,42 @@ mod admission_tests {
         action.abandon();
         dragging.join().unwrap().unwrap_err();
         assert!(!held(), "the abandoned drag left button 1 held");
+    }
+
+    #[test]
+    fn a_key_press_refused_past_the_deadline_releases_the_keys_pressed_before_it() {
+        let (_server, display) = xvfb();
+        let (conn, screen) = RustConnection::connect(Some(&display)).unwrap();
+        let root = conn.setup().roots[screen].root;
+        let modmap = conn.get_modifier_mapping().unwrap().reply().unwrap();
+        let shift = modmap.keycodes[..modmap.keycodes_per_modifier() as usize]
+            .iter()
+            .copied()
+            .find(|&k| k != 0)
+            .unwrap();
+        let mapping = conn.get_keyboard_mapping(8, 248).unwrap().reply().unwrap();
+        let (key, _) = char_to_keycode_shift(&mapping, 'a' as u32).unwrap();
+        let budget = Duration::from_millis(200);
+        let _bound = action::bind(action::Action::new(budget));
+        let refused = Delivered::default()
+            .press_keys(
+                &conn,
+                [shift, key].into_iter().inspect(|&keycode| {
+                    if keycode == key {
+                        sleep(budget);
+                    }
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(
+            foreground::error_code(&refused),
+            Some(foreground::CODE_TIMEOUT)
+        );
+        let mask = conn.query_pointer(root).unwrap().reply().unwrap().mask;
+        assert!(
+            !mask.contains(KeyButMask::SHIFT),
+            "the refused press left Shift held"
+        );
     }
 }
 
