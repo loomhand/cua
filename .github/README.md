@@ -41,6 +41,7 @@ A fork of [trycua/cua](https://github.com/trycua/cua) that carries Linux X11, ma
 | macOS: a desktop click waits after its cursor warp until two reads of the cursor 15 ms apart are within half a point of the target, read every 2 ms for at most 40 ms, instead of a fixed 40 ms | [#9681](https://github.com/trycua/cua/pull/9681) |
 | macOS: a desktop click waits 40 ms after its last mouse-up only when it moves the cursor back; a click that leaves the cursor at the target (`verify_hit`, desktop scope) returns after the up | [#9682](https://github.com/trycua/cua/pull/9682) |
 | macOS: a foreground action on a window that is already in front requests the cursor overlay repin from a helper thread 40 ms later, instead of waiting the 40 ms before it returns | [#9683](https://github.com/trycua/cua/pull/9683) |
+| Linux: the synthetic FocusOut that restores a window after the Qt5 typing route still goes out when the call's deadline has passed, and on a fresh connection when the call was abandoned | not yet offered upstream |
 
 Before a box image moves its cua-driver pin to `dev`:
 
