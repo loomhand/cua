@@ -5077,7 +5077,7 @@ mod admission_tests {
     }
 
     #[test]
-    fn a_synthetic_click_whose_deadline_passes_in_the_hold_still_sends_its_release() {
+    fn a_synthetic_click_sends_its_release_without_waiting_for_admission() {
         let (_server, display) = xvfb();
         let _display = crate::test_env::x11_display(&display);
         let (conn, screen) = RustConnection::connect(Some(&display)).unwrap();
@@ -5104,7 +5104,7 @@ mod admission_tests {
     }
 
     #[test]
-    fn a_synthetic_key_whose_deadline_passes_in_the_hold_still_sends_its_releases() {
+    fn a_synthetic_key_sends_its_releases_without_waiting_for_admission() {
         let (_server, display) = xvfb();
         let _display = crate::test_env::x11_display(&display);
         let (conn, screen) = RustConnection::connect(Some(&display)).unwrap();
