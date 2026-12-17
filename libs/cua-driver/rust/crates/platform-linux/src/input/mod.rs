@@ -3981,7 +3981,7 @@ pub fn send_click_with_modifiers(
         admitted(|| conn.send_event(false, target.window, EventMask::BUTTON_PRESS, press))?
             .check()?;
         crate::interaction::pause(Duration::from_millis(CLICK_DELAY_MS));
-        admitted(|| conn.send_event(false, target.window, EventMask::BUTTON_PRESS, release))?
+        conn.send_event(false, target.window, EventMask::BUTTON_PRESS, release)?
             .check()?;
 
         if count > 1 {
@@ -4796,21 +4796,23 @@ fn send_key_to_target(
             state,
             same_screen: true,
         };
-        admitted(|| conn.send_event(false, window, event_mask, event))
+        conn.send_event(false, window, event_mask, event)
     };
 
     let mut state_bits = 0u16;
     for &(modifier_keycode, modifier_mask) in &modifier_keycodes {
-        send_key_event(
-            KEY_PRESS_EVENT,
-            modifier_keycode,
-            KeyButMask::from(state_bits),
-            EventMask::KEY_PRESS,
-        )?;
+        admitted(|| {
+            send_key_event(
+                KEY_PRESS_EVENT,
+                modifier_keycode,
+                KeyButMask::from(state_bits),
+                EventMask::KEY_PRESS,
+            )
+        })?;
         state_bits |= u16::from(modifier_mask);
     }
     let state = KeyButMask::from(state_bits);
-    send_key_event(KEY_PRESS_EVENT, keycode, state, EventMask::KEY_PRESS)?;
+    admitted(|| send_key_event(KEY_PRESS_EVENT, keycode, state, EventMask::KEY_PRESS))?;
     // Otherwise X11 receives both transitions together after the sleep.
     conn.flush()?;
     crate::interaction::pause(Duration::from_millis(KEY_DELAY_MS));
@@ -4930,6 +4932,7 @@ pub(crate) fn key_name_to_keysym(key: &str) -> Result<u32> {
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+    use x11rb::protocol::Event;
 
     struct Server(std::process::Child);
     impl Drop for Server {
@@ -4954,6 +4957,44 @@ mod admission_tests {
             .read_line(&mut number)
             .unwrap();
         (server, format!(":{}", number.trim()))
+    }
+
+    fn event_window(conn: &RustConnection, screen: usize, events: EventMask) -> Window {
+        let root = conn.setup().roots[screen].root;
+        let window = conn.generate_id().unwrap();
+        conn.create_window(
+            0,
+            window,
+            root,
+            0,
+            0,
+            50,
+            50,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().event_mask(events),
+        )
+        .unwrap();
+        conn.map_window(window).unwrap();
+        conn.get_input_focus().unwrap().reply().unwrap();
+        window
+    }
+
+    fn next_event(conn: &RustConnection) -> Event {
+        let by = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(event) = conn.poll_for_event().unwrap() {
+                return event;
+            }
+            assert!(Instant::now() < by, "no event arrived");
+            sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn queued_events(conn: &RustConnection) -> Vec<Event> {
+        conn.get_input_focus().unwrap().reply().unwrap();
+        std::iter::from_fn(|| conn.poll_for_event().unwrap()).collect()
     }
 
     #[test]
@@ -5033,6 +5074,71 @@ mod admission_tests {
             !mask.contains(KeyButMask::SHIFT),
             "the refused press left Shift held"
         );
+    }
+
+    #[test]
+    fn a_synthetic_click_whose_deadline_passes_in_the_hold_still_sends_its_release() {
+        let (_server, display) = xvfb();
+        let _display = crate::test_env::x11_display(&display);
+        let (conn, screen) = RustConnection::connect(Some(&display)).unwrap();
+        let window = event_window(&conn, screen, EventMask::BUTTON_PRESS);
+        let budget = Duration::from_secs(1);
+        let action = action::Action::new(budget);
+        let clicking = {
+            let action = action.clone();
+            std::thread::spawn(move || {
+                let _bound = action::bind(action);
+                send_click(window.into(), 10, 10, 1, 1)
+            })
+        };
+        assert!(matches!(next_event(&conn), Event::ButtonPress(_)));
+        let _ = action.admit(|| sleep(budget));
+        let clicked = clicking.join().unwrap();
+        assert!(
+            queued_events(&conn)
+                .iter()
+                .any(|event| matches!(event, Event::ButtonRelease(_))),
+            "the click sent no release past its deadline"
+        );
+        clicked.unwrap();
+    }
+
+    #[test]
+    fn a_synthetic_key_whose_deadline_passes_in_the_hold_still_sends_its_releases() {
+        let (_server, display) = xvfb();
+        let _display = crate::test_env::x11_display(&display);
+        let (conn, screen) = RustConnection::connect(Some(&display)).unwrap();
+        let window = event_window(&conn, screen, EventMask::KEY_PRESS | EventMask::KEY_RELEASE);
+        let budget = Duration::from_secs(1);
+        let action = action::Action::new(budget);
+        let pressing = {
+            let action = action.clone();
+            std::thread::spawn(move || {
+                let _bound = action::bind(action);
+                send_key(window.into(), "a", &["ctrl"])
+            })
+        };
+        let pressed: Vec<u8> = (0..2)
+            .map(|_| match next_event(&conn) {
+                Event::KeyPress(press) => press.detail,
+                other => panic!("expected a key press, got {other:?}"),
+            })
+            .collect();
+        let _ = action.admit(|| sleep(budget));
+        let sent = pressing.join().unwrap();
+        let released: Vec<u8> = queued_events(&conn)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::KeyRelease(release) => Some(release.detail),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            released,
+            [pressed[1], pressed[0]],
+            "the key did not send its releases past its deadline"
+        );
+        sent.unwrap();
     }
 }
 
