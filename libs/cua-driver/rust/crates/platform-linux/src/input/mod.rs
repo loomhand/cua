@@ -3893,20 +3893,27 @@ pub fn send_focus_in(xid: u64) -> Result<()> {
 
 /// Send a synthetic FocusOut event to restore focus state after send_focus_in.
 pub fn send_focus_out(xid: u64) -> Result<()> {
-    let (conn, _) = connect_x11_for_input()?;
     let window = xid as u32;
-
-    let focus_out = FocusOutEvent {
-        response_type: FOCUS_OUT_EVENT,
-        detail: NotifyDetail::NONLINEAR,
-        sequence: 0,
-        event: window,
-        mode: NotifyMode::NORMAL,
+    let send = move |conn: &RustConnection| -> Result<()> {
+        let focus_out = FocusOutEvent {
+            response_type: FOCUS_OUT_EVENT,
+            detail: NotifyDetail::NONLINEAR,
+            sequence: 0,
+            event: window,
+            mode: NotifyMode::NORMAL,
+        };
+        conn.send_event(false, window, EventMask::FOCUS_CHANGE, focus_out)?;
+        Ok(())
     };
-
-    admitted(|| conn.send_event(false, window, EventMask::FOCUS_CHANGE, focus_out))?;
-    conn.flush()?;
-    Ok(())
+    let sent = connect_x11_for_input().and_then(|(conn, _)| {
+        send(&conn)?;
+        conn.get_input_focus()?.reply()?;
+        Ok(())
+    });
+    match action::current().filter(|action| action.is_abandoned()) {
+        Some(action) if sent.is_err() => send_abandoned(action, send),
+        _ => sent,
+    }
 }
 
 /// Round-trip to the X server before the short-lived connection that sent
@@ -5127,6 +5134,28 @@ mod admission_tests {
             "the click sent no release past its deadline"
         );
         clicked.unwrap();
+    }
+
+    #[test]
+    fn a_synthetic_focus_out_restores_the_focus_past_the_deadline_and_after_abandon() {
+        let (_server, display) = xvfb();
+        let _display = crate::test_env::x11_display(&display);
+        let (conn, screen) = RustConnection::connect(Some(&display)).unwrap();
+        let window = event_window(&conn, screen, EventMask::FOCUS_CHANGE);
+        let expired = action::Action::new(Duration::ZERO);
+        let abandoned = action::Action::new(Duration::from_secs(60));
+        abandoned.abandon();
+        for (action, state) in [(expired, "past the deadline"), (abandoned, "after abandon")] {
+            let _bound = action::bind(action);
+            let sent = send_focus_out(window.into());
+            assert!(sent.is_ok(), "the FocusOut {state} was not sent: {sent:?}");
+            assert!(
+                queued_events(&conn)
+                    .iter()
+                    .any(|event| matches!(event, Event::FocusOut(_))),
+                "the FocusOut sent {state} did not reach the window"
+            );
+        }
     }
 
     #[test]
