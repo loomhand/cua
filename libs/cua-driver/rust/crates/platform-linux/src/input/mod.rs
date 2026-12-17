@@ -4868,7 +4868,7 @@ fn press_synthetic<C>(
                 );
                 state_bits &= !u16::from(modifier_mask);
             }
-            let _ = conn.get_input_focus().map(|cookie| cookie.reply());
+            settle_synthetic_events(conn);
             return Err(error);
         }
         state_bits |= u16::from(mask);
