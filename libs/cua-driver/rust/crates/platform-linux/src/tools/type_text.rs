@@ -9,7 +9,13 @@ use cua_driver_core::{
     tool_args::parse_typed_projection,
 };
 use serde_json::{json, Value};
-use std::{fs, sync::Arc};
+use std::{
+    fs,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 use super::impl_::{
     announce_keyboard_target, atspi_text_outcome_unknown, atspi_up, background_keyboard_refusal,
@@ -69,6 +75,37 @@ fn synthetic_focus_write_result(
     Some(with_cleanup_warning(result, warning))
 }
 
+fn claimed_write(
+    started: &AtomicBool,
+    write: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    if started.swap(true, Ordering::SeqCst) {
+        anyhow::bail!("the Qt5 route ran out of time before its write started");
+    }
+    write()
+}
+
+fn synthetic_focus_route_result(
+    route: Result<anyhow::Result<SyntheticFocusWrite>, tokio::task::JoinError>,
+    write_started: bool,
+    delivery: crate::input::delivery::DeliveryMode,
+    delivered: impl FnOnce() -> ToolResult,
+) -> Option<ToolResult> {
+    match route {
+        Ok(Ok(written)) => synthetic_focus_write_result(written, delivery, delivered),
+        Ok(Err(error)) if write_started => Some(super::impl_::atspi_outcome_unknown(
+            format!(
+                "type_text: the Qt5 AT-SPI write had started, but {error}; whether the text \
+                 landed is unknown. Read the field back (get_window_state) before typing again."
+            ),
+            cua_driver_core::action_record::ActionTransport::LinuxAtSpiValue,
+            delivery,
+            Some(error.to_string()),
+        )),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn a_failed_focus_out_never_hides_a_write_that_was_sent() {
@@ -115,6 +152,65 @@ fn a_failed_focus_out_never_hides_a_write_that_was_sent() {
 
     // Nothing written: the next route may run.
     assert!(attempt(Err(anyhow::anyhow!("no editable exposed"))).is_none());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_qt5_write_that_runs_out_of_time_after_it_started_ends_the_call() {
+    use crate::input::delivery::DeliveryMode;
+    use std::time::Duration;
+    let route = |focus_in_takes: Duration| async move {
+        let write_started = Arc::new(AtomicBool::new(false));
+        let wrote = Arc::new(AtomicBool::new(false));
+        let (started, written) = (write_started.clone(), wrote.clone());
+        let route =
+            spawn_blocking_bounded("Qt5 type_text", Duration::from_millis(300), move || {
+                write_with_synthetic_focus(
+                    || {
+                        std::thread::sleep(focus_in_takes);
+                        Ok(())
+                    },
+                    || {
+                        claimed_write(&started, || {
+                            written.store(true, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(600));
+                            Ok(())
+                        })
+                    },
+                    || Ok(()),
+                )
+            })
+            .await;
+        let result = synthetic_focus_route_result(
+            route,
+            write_started.swap(true, Ordering::SeqCst),
+            DeliveryMode::BackgroundPreferred,
+            || panic!("the write did not finish"),
+        );
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        (result, wrote.load(Ordering::SeqCst))
+    };
+
+    let (unknown, _) = route(Duration::ZERO).await;
+    let unknown =
+        unknown.expect("a write under way when the time ran out let the next route type again");
+    assert_eq!(unknown.is_error, Some(true));
+    let wire = serde_json::to_value(&unknown).unwrap();
+    assert_eq!(wire["structuredContent"]["effect"], "unverifiable");
+    let text = wire["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(
+            "type_text: the Qt5 AT-SPI write had started, but foreground_timeout: Qt5 type_text did not complete"
+        ),
+        "{text}"
+    );
+
+    let (next, wrote) = route(Duration::from_millis(600)).await;
+    assert!(
+        next.is_none(),
+        "a route that ran out of time before its write started kept the next route from running"
+    );
+    assert!(!wrote, "the write started after its route ran out of time");
 }
 
 /// `wayland::type_text_focused`, one call per character when `pacing` is
@@ -1118,6 +1214,8 @@ impl Tool for TypeTextTool {
         // expose the widget tree, type via AT-SPI, then send FocusOut.
         // This doesn't change the X11 active window, so the test's focus check passes.
         let text_clone2 = text.clone();
+        let write_started = Arc::new(AtomicBool::new(false));
+        let started = write_started.clone();
         let qt5_result = spawn_blocking_bounded(
             "Qt5 type_text",
             text_typing_budget(&text) + paced_extra(text_len, pacing),
@@ -1128,20 +1226,24 @@ impl Tool for TypeTextTool {
                 write_with_synthetic_focus(
                     || crate::input::send_focus_in(xid),
                     // Try AT-SPI again now that widgets should be exposed
-                    || crate::atspi::type_into_editable(pid, &text_clone2),
+                    || {
+                        claimed_write(&started, || {
+                            crate::atspi::type_into_editable(pid, &text_clone2)
+                        })
+                    },
                     || crate::input::send_focus_out(xid),
                 )
             },
         )
         .await;
 
-        if let Ok(Ok(written)) = qt5_result {
-            if let Some(result) = synthetic_focus_write_result(written, delivery, || {
-                type_text_ax_result(pid, text_len, "via AT-SPI with focus workaround")
-            }) {
-                return result;
-            }
-            // AT-SPI still didn't work. Fall back to X11 XSendEvent.
+        if let Some(result) = synthetic_focus_route_result(
+            qt5_result,
+            write_started.swap(true, Ordering::SeqCst),
+            delivery,
+            || type_text_ax_result(pid, text_len, "via AT-SPI with focus workaround"),
+        ) {
+            return result;
         }
 
         // Track which path the final fallback chain took, so the
