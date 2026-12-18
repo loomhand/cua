@@ -1095,6 +1095,7 @@ enum UnitRead {
 struct InputQueueAttachment {
     own_thread: u32,
     target_thread: u32,
+    window: HWND,
     serviced: std::cell::Cell<u32>,
     /// Messages this thread retrieved from its own queue, from just before
     /// attaching.
@@ -1249,6 +1250,7 @@ impl InputQueueAttachment {
             .then(|| Self {
                 own_thread,
                 target_thread,
+                window: foreground,
                 serviced: std::cell::Cell::new(0),
                 pumped,
                 misrouted_input: std::cell::Cell::new(0),
@@ -1341,10 +1343,10 @@ impl InputQueueAttachment {
     }
 
     /// Block until the foreground thread has retrieved all input inserted so
-    /// far, bounded by `timeout`. A sentinel key press is appended behind the
-    /// caller's events; while attached, `GetKeyState` reflects the shared
-    /// queue's synchronous key state, whose toggle bit flips only when the
-    /// target thread reads the sentinel key-down.
+    /// far or its window is gone, bounded by `timeout`. A sentinel key press
+    /// is appended behind the caller's events; while attached, `GetKeyState`
+    /// reflects the shared queue's synchronous key state, whose toggle bit
+    /// flips only when the target thread reads the sentinel key-down.
     fn wait_for_drain(&self, timeout: Duration) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
         let toggled = || unsafe { GetKeyState(DRAIN_SENTINEL_VK.0 as i32) } & 1;
@@ -1356,7 +1358,9 @@ impl InputQueueAttachment {
         }
         let deadline = Instant::now() + timeout;
         loop {
-            if self.read_by_target(toggled() != before) {
+            if self.read_by_target(toggled() != before)
+                || !unsafe { IsWindow(Some(self.window)) }.as_bool()
+            {
                 return true;
             }
             if Instant::now() >= deadline {
