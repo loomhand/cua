@@ -23,7 +23,7 @@ use foreign_types::ForeignType;
 
 const WARP_SETTLE_CAP: std::time::Duration = std::time::Duration::from_millis(40);
 const WARP_POLL: std::time::Duration = std::time::Duration::from_millis(2);
-const WARP_STABLE: std::time::Duration = std::time::Duration::from_millis(15);
+const WARP_STABLE: std::time::Duration = std::time::Duration::ZERO;
 const WARP_TOLERANCE: f64 = 0.5;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
