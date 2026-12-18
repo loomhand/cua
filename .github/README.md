@@ -46,6 +46,7 @@ A fork of [trycua/cua](https://github.com/trycua/cua) that carries Linux X11, ma
 | Linux: the synthetic FocusOut that restores a window after the Qt5 typing route still goes out when the call's deadline has passed, and on a fresh connection when the call was abandoned | not yet offered upstream |
 | Linux: a spare keycode that a key borrowed is restored on a fresh connection when the call was abandoned before the restore reached the X server | not yet offered upstream |
 | Linux: a Qt5 `type_text` whose AT-SPI write started but ran out of time ends with an unknown outcome, instead of typing the text again by another route | not yet offered upstream |
+| Linux: the host can set the button hold of an X11 desktop (XTest) or background (`XSendEvent`) click or wheel notch with `CUA_DRIVER_CLICK_GAP_MS` (2 to 200 ms), the variable the macOS click hold reads; unset, the hold stays 35 ms | not yet offered upstream |
 
 Before a box image moves its cua-driver pin to `dev`:
 
