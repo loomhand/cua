@@ -92,6 +92,7 @@ mod tests {
             ("final drain timed out",                  Undrained, LEAVE),
             ("every text unit read",                   Drained,   RESTORE),
             ("final drain read the sentinel",          Drained,   RESTORE),
+            ("final drain found the window gone",      Drained,   RESTORE),
             ("no attachment, settle elapsed",          Settled,   RESTORE),
         ];
         for &(exit, turn, expected) in rows {
