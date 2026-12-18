@@ -768,12 +768,14 @@ pub async fn animate_cursor_to_target(key: CursorKey, x: f64, y: f64, target: Op
     seed_start_if_unplaced(&key, x, y);
 
     // An absent cursor (seed found nothing to prime) is skipped.
-    let should_animate = {
+    let (should_animate, awaits) = {
         let guard = RENDER.lock().unwrap();
         guard
             .as_ref()
             .and_then(|m| m.cursors.get(&key))
-            .is_some_and(|rs| rs.core.animates())
+            .map_or((false, false), |rs| {
+                (rs.core.animates(), rs.core.awaits_glide())
+            })
     };
     if !should_animate {
         return;
@@ -781,8 +783,11 @@ pub async fn animate_cursor_to_target(key: CursorKey, x: f64, y: f64, target: Op
 
     // Create a one-shot channel; store the sender (keyed) so the render thread
     // can fire it when this cursor's path finishes.
-    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-    arrival_register(key.clone(), tx);
+    let rx = awaits.then(|| {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        arrival_register(key.clone(), tx);
+        rx
+    });
 
     // Send the MoveTo command (click offset applied inside apply_command).
     send_command(
@@ -802,7 +807,9 @@ pub async fn animate_cursor_to_target(key: CursorKey, x: f64, y: f64, target: Op
     // thread never entered `run_on_main_thread`): the command stays queued
     // for a loop that starts later, and the action proceeds now. Bounded
     // either way.
-    await_arrival(rx, RENDER_LOOP_RUNNING.load(Ordering::Acquire)).await;
+    if let Some(rx) = rx {
+        await_arrival(rx, RENDER_LOOP_RUNNING.load(Ordering::Acquire)).await;
+    }
 }
 
 /// Waits for the cursor's arrival signal for as long as the current step's
