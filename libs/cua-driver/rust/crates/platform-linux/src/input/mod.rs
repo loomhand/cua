@@ -132,7 +132,7 @@ pub struct VirtualPointerDrag {
     pub steps: usize,
 }
 
-/// Button hold of a desktop or background X11 click or wheel notch:
+/// Button hold of a background X11 click, a background wheel notch and a desktop click to an unverified window:
 /// [`CLICK_DELAY_MS`], or the host's `CUA_DRIVER_CLICK_GAP_MS`, read once.
 fn click_hold() -> Duration {
     static HOLD: OnceLock<Duration> = OnceLock::new();
