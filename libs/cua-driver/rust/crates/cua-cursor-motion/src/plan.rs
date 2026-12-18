@@ -571,6 +571,27 @@ fn default_target(p: Pt) -> [f64; 4] {
     [p.x - h, p.y - h, DEFAULT_TARGET_PT, DEFAULT_TARGET_PT]
 }
 
+/// The move time in ms that every move takes under these settings, when they fix one.
+pub fn fixed_glide_ms(
+    timing: MotionTiming,
+    glide_duration_ms: f64,
+    reduced_motion: bool,
+) -> Option<f64> {
+    if reduced_motion {
+        return Some(REDUCED_MOTION_MS);
+    }
+    // A fixed glide_duration_ms predates `timing`; keep honoring it with
+    // `native` and with the default timing.
+    let legacy = timing == MotionTiming::Native || timing == MotionTiming::default();
+    if glide_duration_ms > 0.0 && (legacy || timing == MotionTiming::Fixed) {
+        Some(glide_duration_ms)
+    } else if timing == MotionTiming::Fixed {
+        Some(DEFAULT_FIXED_MS)
+    } else {
+        None
+    }
+}
+
 /// Plan one move for `params.style`.
 pub fn plan_move(params: &MotionParams, req: &MoveRequest) -> Trajectory {
     let (target, target_known) = req.resolved_target();
@@ -579,20 +600,11 @@ pub fn plan_move(params: &MotionParams, req: &MoveRequest) -> Trajectory {
         aim: req.to,
         target,
     };
-    let fixed_ms = if params.glide_duration_ms > 0.0 {
-        params.glide_duration_ms
-    } else {
-        DEFAULT_FIXED_MS
-    };
-    // A fixed glide_duration_ms predates `timing`; keep honoring it with
-    // `native` and with the default timing.
-    let legacy =
-        matches!(params.timing, MotionTiming::Native) || params.timing == MotionTiming::default();
-    let timing = if legacy && params.glide_duration_ms > 0.0 {
-        MotionTiming::Fixed
-    } else {
-        params.timing
-    };
+    let (timing, fixed_ms) =
+        match fixed_glide_ms(params.timing, params.glide_duration_ms, req.reduced_motion) {
+            Some(ms) => (MotionTiming::Fixed, ms),
+            None => (params.timing, DEFAULT_FIXED_MS),
+        };
 
     if req.reduced_motion {
         return req.reduced(Some(params.style));

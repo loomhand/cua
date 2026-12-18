@@ -37,7 +37,7 @@
 //!   `focus_rect` argument of [`render_frame`] is ignored.
 
 use crate::cursor_pose::FloatOffset;
-use crate::trajectory::{plan_move, MoveRequest, Pt, Trajectory};
+use crate::trajectory::{fixed_glide_ms, plan_move, MoveRequest, Pt, Trajectory};
 use crate::{
     BadgeMode, CompiledTheme, CursorAction, CursorConfig, CursorOptions, CursorVisualState,
     DeliveryModifier, MotionConfig, OverlayCommand, SessionBadgeInput, TargetModifier,
@@ -55,7 +55,6 @@ pub const KEY_CHIP_DELAY_SECS: f64 = 0.12;
 pub const KEY_CHIP_FADE_IN_SECS: f64 = 0.08;
 pub const KEY_CHIP_HOLD_SECS: f64 = 0.5;
 pub const KEY_CHIP_FADE_OUT_SECS: f64 = 0.3;
-const FRAME_MS: f64 = 1000.0 / 60.0;
 pub const KEY_CHIP_SECS: f64 =
     KEY_CHIP_DELAY_SECS + KEY_CHIP_FADE_IN_SECS + KEY_CHIP_HOLD_SECS + KEY_CHIP_FADE_OUT_SECS;
 /// How fast the minimal badge's session name fades in or out when another
@@ -64,6 +63,7 @@ pub const MINIMAL_NAME_FADE_SECS: f64 = 0.2;
 /// An unarmed chip plays anyway after this long, in case its action's end
 /// never arrives.
 pub const KEY_CHIP_ARM_TIMEOUT_SECS: f64 = 10.0;
+const FRAME_MS: f64 = 1000.0 / 60.0;
 
 /// The brief key-combo chip (such as `⌘C`) the verbose badge shows for one
 /// hotkey. The minimal badge shows only the session name.
@@ -376,16 +376,14 @@ impl RenderStateCore {
         self.cfg.enabled && self.visible && self.placed
     }
 
-    /// Whether an action should wait for this cursor's glide to arrive: it
-    /// animates, and its glide is not a fixed one shorter than a frame, which
-    /// nobody sees and which arrives only at the next render tick.
+    /// Whether an action waits for this cursor's glide: it animates, and its glide is not fixed under a frame.
     pub fn awaits_glide(&self) -> bool {
-        let glide_ms = self.motion.glide_duration_ms;
-        let fixed = matches!(
+        let fixed_ms = fixed_glide_ms(
             self.motion.timing,
-            crate::MotionTiming::Native | crate::MotionTiming::Fixed
-        ) || self.motion.timing == crate::MotionTiming::default();
-        self.animates() && !(fixed && glide_ms > 0.0 && glide_ms < FRAME_MS)
+            self.motion.glide_duration_ms,
+            self.reduced_motion(),
+        );
+        self.animates() && !fixed_ms.is_some_and(|ms| ms < FRAME_MS)
     }
 
     /// Whether a revealed cursor keeps changing pixels while it rests.
@@ -1646,8 +1644,58 @@ mod glide_duration_tests {
             !core.awaits_glide(),
             "fixed timing honors glide_duration_ms"
         );
+        core.visual.reduced_motion = crate::ReducedMotion::On;
+        assert!(
+            core.awaits_glide(),
+            "reduced motion plays its own visible glide"
+        );
         core.cfg.enabled = false;
         assert!(!core.awaits_glide(), "a disabled cursor never waits");
+    }
+
+    #[test]
+    fn a_glide_an_action_does_not_wait_for_arrives_within_a_frame() {
+        let mut skipped = 0;
+        for style in MotionStyle::ALL {
+            for timing in MotionTiming::ALL {
+                for reduced in [false, true] {
+                    for glide_ms in [0.0, 1.0, 16.0, 17.0, 300.0] {
+                        let mut core = RenderStateCore::new(CursorConfig::default());
+                        core.apply_command_base(
+                            OverlayCommand::ClickPulse { x: 40.0, y: 40.0 },
+                            true,
+                            true,
+                        );
+                        core.motion.style = style;
+                        core.motion.timing = timing;
+                        core.motion.glide_duration_ms = glide_ms;
+                        if reduced {
+                            core.visual.reduced_motion = crate::ReducedMotion::On;
+                        }
+                        if core.awaits_glide() {
+                            continue;
+                        }
+                        skipped += 1;
+                        core.apply_command_base(
+                            OverlayCommand::MoveTo {
+                                x: 900.0,
+                                y: 500.0,
+                                end_heading_radians: std::f64::consts::FRAC_PI_4,
+                                target: None,
+                            },
+                            true,
+                            true,
+                        );
+                        let arrival_ms = core.trajectory.as_ref().unwrap().arrival_t * 1000.0;
+                        assert!(
+                            arrival_ms <= FRAME_MS + 1e-9,
+                            "{style:?}/{timing:?} reduced {reduced} glide {glide_ms}: {arrival_ms} ms"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(skipped > 0, "no case skipped the wait");
     }
 
     #[test]
