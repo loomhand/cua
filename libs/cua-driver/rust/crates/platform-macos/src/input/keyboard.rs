@@ -642,8 +642,9 @@ fn release_pid_modifiers(
 }
 
 /// Type Unicode text into the frontmost application through the global HID
-/// queue. This is the desktop-scope counterpart to PID-routed `type_text` and
-/// mirrors computer-server's frontmost pynput typing behavior.
+/// queue. This is the desktop-scope counterpart to PID-routed `type_text`:
+/// `inter_char_delay_ms == 0` sends one key pair per [`TypingChunk`], any
+/// positive delay one pair per character.
 pub fn type_text_global(
     prompt: PromptInput,
     text: &str,
@@ -653,6 +654,19 @@ pub fn type_text_global(
 
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| anyhow::anyhow!("CGEventSource::new failed"))?;
+    if inter_char_delay_ms == 0 {
+        for chunk in plan_chunks(text) {
+            let (down, up) = match chunk {
+                TypingChunk::Text(run) => key_events(&source, 0, Some(run))?,
+                TypingChunk::Control(ch) => char_key_events(&source, ch)?,
+            };
+            post_hid_key(&down);
+            key_gap_sleep();
+            post_hid_key(&up);
+            key_gap_sleep();
+        }
+        return Ok(());
+    }
     for ch in text.chars() {
         let (down, up) = char_key_events(&source, ch)?;
         post_hid_key(&down);
@@ -1946,6 +1960,18 @@ mod chunk_tests {
         let chunks = plan_chunks(&text);
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0], TypingChunk::Text(&"😀".repeat(8)));
+    }
+
+    #[test]
+    fn global_typing_batches_only_without_a_delay() {
+        for (delay, posted) in [(0, 2), (5, 4)] {
+            let capture = hid_sink::Capture::start();
+            type_text_global(PromptInput::Allow, "ab", delay).expect("type_text_global");
+            assert_eq!(capture.posted(), posted, "delay {delay}");
+        }
+        let capture = hid_sink::Capture::start();
+        type_text_global(PromptInput::Allow, "a\tb", 0).expect("type_text_global");
+        assert_eq!(capture.posted(), 6, "tab is its own key pair");
     }
 
     #[test]
