@@ -96,7 +96,7 @@ fn desktop_clicks_deliver_a_hold_and_release_modifiers() -> Result<()> {
                 // merely because the observer thread was scheduled late.
                 let held_ms = pair[1].1.time.wrapping_sub(pair[0].1.time);
                 eprintln!("desktop count={count} modifiers={modifiers:?}: hold={held_ms} ms");
-                assert!(held_ms >= 14, "desktop click held only {held_ms} ms");
+                assert!(held_ms >= 30, "desktop click held only {held_ms} ms");
             }
             for adjacent in events.chunks_exact(2).collect::<Vec<_>>().windows(2) {
                 let gap_ms = adjacent[1][0].1.time.wrapping_sub(adjacent[0][1].1.time);
@@ -142,7 +142,7 @@ fn background_clicks_deliver_spaced_pairs_without_changing_focus() -> Result<()>
         // pair remains near zero for every click on the original implementation.
         holds.sort_unstable();
         assert!(
-            holds[2] >= 10,
+            holds[2] >= 20,
             "background click median hold was only {} ms",
             holds[2]
         );

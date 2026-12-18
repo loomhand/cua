@@ -59,7 +59,6 @@ use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 
 const CLICK_DELAY_MS: u64 = 35;
-const DEFAULT_CLICK_HOLD: Duration = Duration::from_millis(16);
 pub(crate) const DOUBLE_CLICK_DELAY_MS: u64 = 50;
 const KEY_DELAY_MS: u64 = 10;
 
@@ -129,8 +128,8 @@ pub struct VirtualPointerDrag {
     pub steps: usize,
 }
 
-/// Button hold of a desktop or background X11 click: [`DEFAULT_CLICK_HOLD`],
-/// or the host's `CUA_DRIVER_CLICK_GAP_MS`, read once.
+/// Button hold of a desktop or background X11 click or wheel notch:
+/// [`CLICK_DELAY_MS`], or the host's `CUA_DRIVER_CLICK_GAP_MS`, read once.
 fn click_hold() -> Duration {
     static HOLD: OnceLock<Duration> = OnceLock::new();
     *HOLD.get_or_init(|| {
@@ -138,7 +137,7 @@ fn click_hold() -> Duration {
             std::env::var(cua_driver_core::input_pacing::CLICK_GAP_ENV)
                 .ok()
                 .as_deref(),
-            DEFAULT_CLICK_HOLD,
+            Duration::from_millis(CLICK_DELAY_MS),
         )
     })
 }

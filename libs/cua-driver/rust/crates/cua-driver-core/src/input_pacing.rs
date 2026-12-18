@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Cua AI, Inc.
 
-//! Host-chosen pacing for synthesized mouse input and the WebKit focus wait
-//! (macOS only). Same contract as [`crate::key_pacing`]: read once from the
+//! Host-chosen pacing for synthesized mouse input and the WebKit focus wait.
+//! macOS reads every value below; Linux X11 reads [`CLICK_GAP_ENV`] only.
+//! Same contract as [`crate::key_pacing`]: read once from the
 //! daemon environment, never from a tool argument; unset, empty or unparsable
 //! values keep the adapter default.
 //!
@@ -10,8 +11,9 @@
 //!   `mouseMoved` primer. Default 12.
 //! - [`CLICK_GAP_ENV`] (`CUA_DRIVER_CLICK_GAP_MS`): gap between mouse down
 //!   and mouse up. Default 28. An NSButton's tracking loop can miss a tighter
-//!   gap, so only lower it for targets you have checked. Linux X11 clicks
-//!   read it too, with default 16.
+//!   gap, so only lower it for targets you have checked.
+//!   On Linux X11 it is the button hold of a click or wheel notch, default
+//!   35. A state-polled app (a game loop) can miss a shorter hold.
 //! - [`MULTI_CLICK_GAP_ENV`] (`CUA_DRIVER_MULTI_CLICK_GAP_MS`): gap between
 //!   the clicks of a double or triple click. Default 80.
 //! - [`WEBKIT_SETTLE_ENV`] (`CUA_DRIVER_WEBKIT_SETTLE_MS`): the hard cap on
