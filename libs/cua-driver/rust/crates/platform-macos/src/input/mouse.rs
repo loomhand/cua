@@ -364,7 +364,7 @@ fn click_at_xy_desktop_inner(
             dispatch_mouse_event(PostRoute::Hid, 0, &down);
             std::thread::sleep(cua_driver_core::input_pacing::click_gap());
             dispatch_mouse_event(PostRoute::Hid, 0, &up);
-            if count > 1 {
+            if pair_index + 1 < count {
                 std::thread::sleep(cua_driver_core::input_pacing::multi_click_gap());
             }
         }
@@ -688,7 +688,7 @@ fn click_at_xy_inner_if(
                 post_mode,
             );
 
-            if count > 1 {
+            if pair_index + 1 < count {
                 std::thread::sleep(cua_driver_core::input_pacing::multi_click_gap());
             }
         }
