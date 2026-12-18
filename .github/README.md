@@ -49,6 +49,7 @@ A fork of [trycua/cua](https://github.com/trycua/cua) that carries Linux X11, ma
 | macOS: an action does not wait for the agent cursor to arrive when its glide takes a fixed `glide_duration_ms` shorter than one 60 Hz frame (above 0 and under 16.7 ms, with `native`, `fixed` or the default timing, and reduced motion off), which nobody sees and which arrives only at the next render tick; the move is still sent | not yet offered upstream |
 | Linux: the host can set the button hold of an X11 desktop (XTest) or background (`XSendEvent`) click or wheel notch with `CUA_DRIVER_CLICK_GAP_MS` (2 to 200 ms), the variable the macOS click hold reads; unset, the hold stays 35 ms | not yet offered upstream |
 | macOS: a double or triple click, desktop or PID-routed, returns after its last mouse-up without the inter-click gap (`CUA_DRIVER_MULTI_CLICK_GAP_MS`, 80 ms by default), which now only separates its clicks | not yet offered upstream |
+| Windows: a foreground key that closes its target window (such as `ctrl+w`) ends the input drain once the window is gone, instead of waiting 2000 ms and reporting `input_delivery_stalled` for a key the target acted on | not yet offered upstream |
 
 Before a box image moves its cua-driver pin to `dev`:
 
