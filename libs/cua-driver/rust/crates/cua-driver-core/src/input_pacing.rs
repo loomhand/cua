@@ -10,7 +10,8 @@
 //!   `mouseMoved` primer. Default 12.
 //! - [`CLICK_GAP_ENV`] (`CUA_DRIVER_CLICK_GAP_MS`): gap between mouse down
 //!   and mouse up. Default 28. An NSButton's tracking loop can miss a tighter
-//!   gap, so only lower it for targets you have checked.
+//!   gap, so only lower it for targets you have checked. Linux X11 clicks
+//!   read it too, with default 16.
 //! - [`MULTI_CLICK_GAP_ENV`] (`CUA_DRIVER_MULTI_CLICK_GAP_MS`): gap between
 //!   the clicks of a double or triple click. Default 80.
 //! - [`WEBKIT_SETTLE_ENV`] (`CUA_DRIVER_WEBKIT_SETTLE_MS`): the hard cap on

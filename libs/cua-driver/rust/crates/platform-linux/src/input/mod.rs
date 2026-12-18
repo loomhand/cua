@@ -59,6 +59,7 @@ use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 
 const CLICK_DELAY_MS: u64 = 35;
+const DEFAULT_CLICK_HOLD: Duration = Duration::from_millis(16);
 pub(crate) const DOUBLE_CLICK_DELAY_MS: u64 = 50;
 const KEY_DELAY_MS: u64 = 10;
 
@@ -126,6 +127,20 @@ pub struct VirtualPointerDrag {
     pub path: Vec<(i32, i32)>,
     pub duration_ms: u64,
     pub steps: usize,
+}
+
+/// Button hold of a desktop or background X11 click: [`DEFAULT_CLICK_HOLD`],
+/// or the host's `CUA_DRIVER_CLICK_GAP_MS`, read once.
+fn click_hold() -> Duration {
+    static HOLD: OnceLock<Duration> = OnceLock::new();
+    *HOLD.get_or_init(|| {
+        cua_driver_core::input_pacing::mouse_gap_from_raw(
+            std::env::var(cua_driver_core::input_pacing::CLICK_GAP_ENV)
+                .ok()
+                .as_deref(),
+            DEFAULT_CLICK_HOLD,
+        )
+    })
 }
 
 /// Cumulative segment lengths along `path` and its total length.
@@ -3987,7 +4002,7 @@ pub fn send_click_with_modifiers(
         // binding (such as Tk's <Button-1>) receives one coherent click.
         admitted(|| conn.send_event(false, target.window, EventMask::BUTTON_PRESS, press))?
             .check()?;
-        crate::interaction::pause(Duration::from_millis(CLICK_DELAY_MS));
+        crate::interaction::pause(click_hold());
         conn.send_event(false, target.window, EventMask::BUTTON_PRESS, release)?
             .check()?;
 
@@ -4560,7 +4575,7 @@ pub fn send_click_xtest_desktop_with_modifiers(
             })?;
             // Confirm delivery before sleeping; buffering both edges produces a zero-ms click.
             press.check()?;
-            crate::interaction::pause(Duration::from_millis(CLICK_DELAY_MS));
+            crate::interaction::pause(click_hold());
             conn.xtest_fake_input(BUTTON_RELEASE_EVENT, button, 0, root, x as i16, y as i16, 0)?
                 .check()?;
             delivered.released(BUTTON_RELEASE_EVENT, button);
