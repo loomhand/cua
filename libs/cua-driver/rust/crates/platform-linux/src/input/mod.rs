@@ -132,6 +132,20 @@ pub struct VirtualPointerDrag {
     pub steps: usize,
 }
 
+/// Button hold of a desktop or background X11 click or wheel notch:
+/// [`CLICK_DELAY_MS`], or the host's `CUA_DRIVER_CLICK_GAP_MS`, read once.
+fn click_hold() -> Duration {
+    static HOLD: OnceLock<Duration> = OnceLock::new();
+    *HOLD.get_or_init(|| {
+        cua_driver_core::input_pacing::mouse_gap_from_raw(
+            std::env::var(cua_driver_core::input_pacing::CLICK_GAP_ENV)
+                .ok()
+                .as_deref(),
+            Duration::from_millis(CLICK_DELAY_MS),
+        )
+    })
+}
+
 /// Cumulative segment lengths along `path` and its total length.
 fn path_cumulative(path: &[(i32, i32)]) -> (Vec<f64>, f64) {
     let mut cum = Vec::with_capacity(path.len());
@@ -3412,12 +3426,12 @@ fn admitted<T, E: Into<anyhow::Error>>(send: impl FnOnce() -> Result<T, E>) -> R
 /// A verified foreground window gets a routed press, a distinct release,
 /// and a client queue barrier in Activated::report. Bare desktop XTest has
 /// no such target or barrier. Preserve its delivered hold interval.
-fn hold_unverified_tap(ms: u64) {
+fn hold_unverified_tap(hold: Duration) {
     use cua_driver_core::desktop_state::{Dispatch, Mode};
     if !matches!(Dispatch::current().focus_guard(),
         Some((Mode::Active | Mode::Borrowed, w)) if w.id != 0 && w.pid != 0)
     {
-        crate::interaction::pause(Duration::from_millis(ms));
+        crate::interaction::pause(hold);
     }
 }
 
@@ -3659,7 +3673,7 @@ pub fn send_click_with_modifiers(
         // binding (such as Tk's <Button-1>) receives one coherent click.
         admitted(|| conn.send_event(false, target.window, EventMask::BUTTON_PRESS, press))?
             .check()?;
-        crate::interaction::pause(Duration::from_millis(CLICK_DELAY_MS));
+        crate::interaction::pause(click_hold());
         conn.send_event(false, target.window, EventMask::BUTTON_PRESS, release)?
             .check()?;
 
@@ -4147,7 +4161,7 @@ pub fn send_key_xtest(key: &str, modifiers: &[&str]) -> Result<()> {
     }
     // The server has routed the press before we queue its release.
     conn.get_input_focus()?.reply()?;
-    hold_unverified_tap(KEY_DELAY_MS);
+    hold_unverified_tap(Duration::from_millis(KEY_DELAY_MS));
     delivered.release_held()?;
     conn.flush()?;
     delivered.confirmed();
@@ -4226,7 +4240,7 @@ pub fn send_click_xtest_desktop_with_modifiers(
             })?;
             // Confirm the press before queueing the corresponding release.
             press.check()?;
-            hold_unverified_tap(CLICK_DELAY_MS);
+            hold_unverified_tap(click_hold());
             conn.xtest_fake_input(BUTTON_RELEASE_EVENT, button, 0, root, x as i16, y as i16, 0)?
                 .check()?;
             delivered.released(BUTTON_RELEASE_EVENT, button);
