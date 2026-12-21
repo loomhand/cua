@@ -210,6 +210,19 @@ fn notify_parent(combo: isize, code: u16) -> bool {
     .is_some()
 }
 
+fn is_combobox_ex_class(class: &str) -> bool {
+    class.to_ascii_lowercase().contains("comboboxex")
+}
+
+/// The edit of a `ComboBoxEx32`'s inner combo `raw`.
+pub fn combobox_ex_edit(raw: isize) -> Option<isize> {
+    let parent = unsafe { GetParent(hwnd(raw)) }.ok()?.0 as isize;
+    if !is_combo_class(&class_name(raw)) || !is_combobox_ex_class(&class_name(parent)) {
+        return None;
+    }
+    edit_child(raw)
+}
+
 /// The native combo box behind a UIA element's window handle: the combo
 /// itself, or the combo that owns this edit field.
 pub fn combo_for_window(raw: isize) -> Option<Combo> {
@@ -227,6 +240,9 @@ pub fn combo_for_window(raw: isize) -> Option<Combo> {
     } else {
         return None;
     };
+    if combobox_ex_edit(combo).is_some() {
+        return None;
+    }
     let style = unsafe { GetWindowLongW(hwnd(combo), GWL_STYLE) };
     Some(Combo {
         hwnd: combo,
@@ -315,6 +331,18 @@ mod tests {
         assert!(!is_combo_class("ComboBoxEx32"));
         assert!(!is_combo_class("ComboLBox"));
         assert!(!is_combo_class("Edit"));
+    }
+
+    #[test]
+    fn only_a_comboboxex32_parent_takes_the_native_edit_route() {
+        assert!(is_combobox_ex_class("ComboBoxEx32"));
+        assert!(is_combobox_ex_class("comboboxex32"));
+        assert!(!is_combobox_ex_class("#32770"));
+        assert!(!is_combobox_ex_class("ComboBox"));
+        assert!(!is_combobox_ex_class(
+            "WindowsForms10.Window.8.app.0.29c74c7_r10_ad1"
+        ));
+        assert!(!is_combobox_ex_class(""));
     }
 
     #[test]
