@@ -154,7 +154,12 @@ impl Tool for SetValueTool {
                 // write still takes it (#7713).
                 let edit = unsafe { elem.CurrentNativeWindowHandle() }
                     .ok()
-                    .and_then(|h| crate::win32::edit::edit_for_window(h.0 as isize));
+                    .and_then(|h| {
+                        let raw = h.0 as isize;
+                        crate::win32::edit::edit_for_window(
+                            crate::win32::combo::combobox_ex_edit(raw).unwrap_or(raw),
+                        )
+                    });
                 if let Some(edit) = edit {
                     let write = crate::win32::edit::set_value(edit, &value).map_err(|e| {
                         anyhow::anyhow!("set_value: element [{idx}] is a native edit control: {e}.")
