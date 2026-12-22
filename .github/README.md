@@ -44,6 +44,8 @@ A fork of [trycua/cua](https://github.com/trycua/cua) that carries Linux X11, ma
 | macOS: a double or triple click, desktop or PID-routed, returns after its last mouse-up without the inter-click gap (`CUA_DRIVER_MULTI_CLICK_GAP_MS`, 80 ms by default), which now only separates its clicks | not yet offered upstream |
 | Windows: a foreground key that closes its target window (such as `ctrl+w`) ends the input drain once the window is gone, instead of waiting 2000 ms and reporting `input_delivery_stalled` for a key the target acted on | not yet offered upstream |
 | Windows: `set_value` on the `Edit` of a `ComboBoxEx32` or on its inner `ComboBox` (the File name field of a classic Save dialog) writes the `Edit` as a native edit control, instead of looking its text up as a drop-down option and refusing with `option_not_found` | not yet offered upstream |
+| Linux: a background action whose own effect closes the window that held the focus (OK or Cancel on a dialog) hands the focus back without the 220 ms focus-guard wait, since no restore can follow once that window is gone; a prior window that is still viewable keeps the wait | not yet offered upstream |
+| all platforms: a borrowed focus loan's 250 ms idle gap runs only between its workers and counts from when a worker ends, so a `run_steps` batch of two foreground element clicks on macOS no longer fails its second step with `borrowed focus expired` when the first press and its settle take over 250 ms; the 2 s wall still bounds the loan | issue [#9981](https://github.com/trycua/cua/issues/9981) |
 
 Before a box image moves its cua-driver pin to `dev`:
 
