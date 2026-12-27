@@ -209,6 +209,22 @@ fn foreign_foreground_error(actual: HWND, detail: &str) -> anyhow::Error {
     .into()
 }
 
+/// Another window of the target took the foreground after `k` of `n` text
+/// units. Only a text with no unit sent may be sent again.
+fn owned_foreground_error(actual: HWND, k: usize, n: usize) -> ForegroundError {
+    let error = if k == 0 {
+        ForegroundError::Refused
+    } else {
+        ForegroundError::Changed
+    };
+    error(format!(
+        "focus moved to another window of the target: {label}; {k} of {n} text units were read \
+         and the remaining {remaining} were not sent.",
+        label = window_label(actual),
+        remaining = n - k,
+    ))
+}
+
 /// `true` iff the given HWND should bypass the PostMessage keyboard
 /// path and route through UIA patterns (or another non-PostMessage
 /// mechanism). See module docs + CUA-543 for the routing rationale.
@@ -976,6 +992,9 @@ pub fn send_text_synthesized_paced_after_focus(
     with_confirmed_foreground(target, "text delivery", focus, |w, att, ft, turn| unsafe {
         let mut sends = foreground_events(&units, att.is_some())?;
         if let Some(att) = att {
+            // Restoring focus later relies on the exact window; direct
+            // foreground input may follow the target into a window it opens.
+            let exact = !cua_driver_core::desktop_state::DesktopMode::foreground();
             for (k, events) in sends.enumerate() {
                 w.validate(|| {
                     let actual = GetForegroundWindow();
@@ -989,6 +1008,10 @@ pub fn send_text_synthesized_paced_after_focus(
                                 remaining = n - k,
                             ),
                         ));
+                    }
+                    // Its `Open` can arrive before its `Focus`.
+                    if exact && actual != att.foreground {
+                        return Err(owned_foreground_error(actual, k, n).into());
                     }
                     Ok(())
                 })?;
@@ -1327,6 +1350,8 @@ enum UnitRead {
 /// queue leaves it without a focus window, so keys and the activation itself
 /// wait on this thread, which never reads input.
 struct InputQueueAttachment {
+    /// The window confirmed in front right before attaching.
+    foreground: HWND,
     own_thread: u32,
     target_thread: u32,
     serviced: std::cell::Cell<u32>,
@@ -1481,6 +1506,7 @@ impl InputQueueAttachment {
         unsafe { AttachThreadInput(own_thread, target_thread, true) }
             .as_bool()
             .then(|| Self {
+                foreground,
                 own_thread,
                 target_thread,
                 serviced: std::cell::Cell::new(0),
@@ -2701,7 +2727,8 @@ mod busy_target_activation_tests {
     const WM_BUSY: u32 = WM_APP + 1;
     const WM_SELF_ACTIVATE: u32 = WM_APP + 2;
     static TYPED: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-    static ON_FIRST_CHAR: Mutex<Option<Event>> = Mutex::new(None);
+    type OnChar = Box<dyn FnOnce(HWND) + Send>;
+    static ON_FIRST_CHAR: Mutex<Option<OnChar>> = Mutex::new(None);
 
     unsafe extern "system" fn window_proc(
         hwnd: HWND,
@@ -2712,8 +2739,9 @@ mod busy_target_activation_tests {
         match msg {
             WM_CHAR => {
                 TYPED.lock().unwrap().push(wparam.0 as u16);
-                if let Some(event) = ON_FIRST_CHAR.lock().unwrap().take() {
-                    desktop().publish(event);
+                let action = ON_FIRST_CHAR.lock().unwrap().take();
+                if let Some(action) = action {
+                    action(hwnd);
                 }
                 LRESULT(0)
             }
@@ -2880,10 +2908,13 @@ mod busy_target_activation_tests {
         false
     }
 
-    async fn type_while(target: &UiThread, event: Event) -> (Result<()>, String) {
+    async fn type_while(
+        target: &UiThread,
+        on_first_char: impl FnOnce(HWND) + Send + 'static,
+    ) -> (Result<()>, String) {
         bring_forward(target.hwnd);
         TYPED.lock().unwrap().clear();
-        *ON_FIRST_CHAR.lock().unwrap() = Some(event);
+        *ON_FIRST_CHAR.lock().unwrap() = Some(Box::new(on_first_char));
         let hwnd = target.hwnd.0 as usize as u64;
         let sent = request(async { send_text_synthesized(hwnd, "abc") })
             .await
@@ -2899,7 +2930,8 @@ mod busy_target_activation_tests {
             pid: std::process::id(),
             id: 1,
         };
-        let (sent, typed) = type_while(&target, Event::Open(list)).await;
+        let (sent, typed) =
+            type_while(&target, move |_| desktop().publish(Event::Open(list))).await;
         sent.expect("foreground text delivery");
         assert_eq!(typed, "abc");
     }
@@ -2920,11 +2952,55 @@ mod busy_target_activation_tests {
             (Event::Close(own), "target closed"),
             (Event::Disconnected, "event stream disconnected"),
         ] {
-            let (sent, typed) = type_while(&target, event).await;
+            let (sent, typed) = type_while(&target, move |_| desktop().publish(event)).await;
             let error = format!("{:#}", sent.expect_err("typing must stop"));
             assert!(error.contains(reason), "{event:?}: {error}");
             assert_eq!(typed, "a", "{event:?}");
         }
+    }
+
+    /// Hooks skip this process, so only the published `Open` arrives: the
+    /// state between an owned window's `Open` and its `Focus`.
+    #[tokio::test]
+    #[ignore = "activates windows on the interactive desktop; ci-rust-windows.yml selects it"]
+    async fn foreground_text_stops_when_an_owned_window_takes_the_foreground() {
+        let target = UiThread::spawn(100);
+        let (sent, typed) = type_while(&target, |owner| unsafe {
+            let owned = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("CuaBusyTargetActivation"),
+                w!("cua owned window"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                150,
+                150,
+                200,
+                100,
+                Some(owner),
+                None,
+                Some(GetModuleHandleW(None).expect("module handle").into()),
+                None,
+            )
+            .expect("create owned window");
+            assert_eq!(GetForegroundWindow(), owned, "owned window is in front");
+            desktop().publish(Event::Open(Window {
+                pid: std::process::id(),
+                id: owned.0 as usize as u64,
+            }));
+        })
+        .await;
+        assert_eq!(typed, "a", "{sent:?}");
+        let error = sent.expect_err("typing must stop");
+        assert!(
+            matches!(error.downcast_ref(), Some(ForegroundError::Changed(_))),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn an_owned_window_in_front_refuses_only_text_that_was_not_started() {
+        let error = |k| owned_foreground_error(HWND::default(), k, 3);
+        assert!(matches!(error(0), ForegroundError::Refused(_)));
+        assert!(matches!(error(1), ForegroundError::Changed(_)));
     }
 
     /// A target that activated itself while in the background (as WPF does
