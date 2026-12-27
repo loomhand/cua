@@ -136,6 +136,9 @@ fn background_route() -> PostRoute {
 
 /// Hand one stamped event to its transport.
 fn dispatch_mouse_event(route: PostRoute, pid: i32, event: &CGEvent) {
+    if route != PostRoute::Hid {
+        super::skylight::stamp_time_if_unset(event.as_ptr().cast());
+    }
     #[cfg(test)]
     if post_sink::record(route, pid, event) {
         return;
@@ -524,8 +527,7 @@ pub(super) struct WindowStamp {
     pub(super) wid: u32,
     /// The `CGEventSetWindowLocation` point.
     pub(super) location: (f64, f64),
-    /// Field 58: one ID across a gesture, so WindowServer and Chromium
-    /// coalesce its events.
+    /// Field 58, the event timestamp: one uptime across a gesture.
     pub(super) gesture: i64,
     /// Field 1, `kCGMouseEventClickState`.
     pub(super) click_state: i64,
@@ -569,13 +571,10 @@ pub(super) fn post_mouse_event(pid: i32, event: &CGEvent, stamp: WindowStamp) {
     post_stamped(PostRoute::SkyLightAndPublic, pid, event, Some(stamp));
 }
 
-/// An ID for one gesture's events (see [`WindowStamp::gesture`]).
-fn gesture_id() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos()
-        .into()
+/// The current uptime, shared by one gesture's events (see
+/// [`WindowStamp::gesture`]).
+pub(super) fn gesture_time() -> i64 {
+    super::skylight::uptime_ns() as i64
 }
 
 /// One event of a PID-routed gesture.
@@ -742,7 +741,7 @@ struct Gesture {
     wid: Option<u32>,
     button: PointerButton,
     flags: CGEventFlags,
-    id: i64,
+    time: i64,
 }
 
 impl Gesture {
@@ -768,7 +767,7 @@ impl Gesture {
         let stamp = self.wid.map(|wid| WindowStamp {
             wid,
             location: step.local,
-            gesture: self.id,
+            gesture: self.time,
             click_state: step.click_state,
             button: button_number(button),
             subtype: step.subtype,
@@ -852,7 +851,7 @@ pub fn click_pid(
         wid,
         button,
         flags: CGEventFlags::CGEventFlagNull,
-        id: gesture_id(),
+        time: gesture_time(),
     };
     let _invalidate_frontmost = InvalidateFrontmostOnDrop;
     for (index, step) in steps.iter().enumerate() {
@@ -997,7 +996,7 @@ pub fn drag_background(
         wid: Some(wid),
         button: drag.button,
         flags: modifier_flags(drag.modifiers),
-        id: gesture_id(),
+        time: gesture_time(),
     };
     let plan = background_drag_plan(from, to, drag.steps, drag.duration_ms, window_origin);
     let drop_point = *plan
@@ -1253,7 +1252,7 @@ pub fn scroll_wheel_at(
     let stamp = aim.window.map(|(wid, location)| WindowStamp {
         wid,
         location,
-        gesture: gesture_id(),
+        gesture: gesture_time(),
         click_state: 0,
         button: 0,
         subtype: 3,
@@ -1298,7 +1297,7 @@ pub fn scroll_wheel_at(
 /// event would have been handed to. Nothing is posted while a capture is
 /// active, so the tests need no window server, target app, or TCC grant.
 #[cfg(test)]
-mod post_sink {
+pub(super) mod post_sink {
     use super::PostRoute;
     use core_graphics::event::{CGEvent, EventField};
     use std::cell::RefCell;
@@ -1350,12 +1349,12 @@ mod post_sink {
         static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     }
 
-    pub(super) struct Capture;
+    pub(in crate::input) struct Capture;
 
     impl Capture {
         /// Start capturing on this thread, with the SkyLight SPI reported as
         /// present or absent.
-        pub(super) fn start(skylight_available: bool) -> Self {
+        pub(in crate::input) fn start(skylight_available: bool) -> Self {
             STATE.with(|state| {
                 *state.borrow_mut() = Some(State {
                     skylight_available,
@@ -1400,7 +1399,7 @@ mod post_sink {
             STATE.with(|state| state.borrow().as_ref().unwrap().pids.clone())
         }
 
-        pub(super) fn window_routing(&self) -> Vec<[i64; 4]> {
+        pub(in crate::input) fn window_routing(&self) -> Vec<[i64; 4]> {
             STATE.with(|state| state.borrow().as_ref().unwrap().window_routing.clone())
         }
 
@@ -1565,6 +1564,57 @@ mod tests {
         }
     }
 
+    fn timestamp(event: &CGEvent) -> u64 {
+        unsafe { crate::input::skylight::CGEventGetTimestamp(event.as_ptr().cast()) }
+    }
+
+    fn mouse_down() -> CGEvent {
+        mouse_event(
+            &agent_event_source().unwrap(),
+            PointerButton::Left,
+            PointerKind::Down,
+            CGPoint::new(1.0, 1.0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_pid_routed_mouse_event_carries_the_current_uptime() {
+        let _capture = Capture::start(false);
+        let event = mouse_down();
+        let before = crate::input::skylight::uptime_ns();
+        dispatch_mouse_event(PostRoute::PublicPid, 1, &event);
+        let after = crate::input::skylight::uptime_ns();
+        let stamped = timestamp(&event);
+        assert!(
+            (before..=after).contains(&stamped),
+            "{stamped} not in {before}..={after}"
+        );
+    }
+
+    #[test]
+    fn a_hid_mouse_event_keeps_its_timestamp() {
+        let _capture = Capture::start(false);
+        let event = mouse_down();
+        dispatch_mouse_event(PostRoute::Hid, 0, &event);
+        assert_eq!(timestamp(&event), 0);
+    }
+
+    #[test]
+    fn a_window_routed_click_carries_the_current_uptime() {
+        let capture = Capture::start(true);
+        let before = gesture_time();
+        click(in_window(), PointerButton::Middle, PidClick::Background);
+        let after = gesture_time();
+        for fields in capture.window_routing() {
+            assert!(
+                (before..=after).contains(&fields[3]),
+                "{} not in {before}..={after}",
+                fields[3]
+            );
+        }
+    }
+
     #[test]
     fn a_revoked_drag_releases_at_the_last_admitted_point() {
         use PointerKind::*;
@@ -1595,7 +1645,7 @@ mod tests {
         assert_eq!(routing.len(), 3);
         for fields in &routing {
             assert_eq!(&fields[..3], &[7, 7, 7]);
-            assert_ne!(fields[3], 0, "window stamps require a click-group ID");
+            assert_ne!(fields[3], 0, "window stamps require a timestamp");
         }
         assert_eq!(routing[0][3], routing[1][3]);
         assert_eq!(routing[1][3], routing[2][3]);
@@ -1631,7 +1681,11 @@ mod tests {
             PointerButton::Middle,
             PidClick::Background,
         );
-        assert_eq!(capture.window_routing(), [[0; 4]; 3]);
+        let routing = capture.window_routing();
+        assert_eq!(routing.len(), 3);
+        for fields in &routing {
+            assert_eq!(&fields[..3], &[0, 0, 0]);
+        }
         assert_eq!(
             capture.posted(),
             [
@@ -2201,7 +2255,7 @@ mod tests {
                 &[7, 7, 7],
                 "every event names the exact window"
             );
-            assert_eq!(fields[3], gesture, "every event carries one gesture ID");
+            assert_eq!(fields[3], gesture, "every event carries one timestamp");
         }
         assert!(capture
             .modifiers()

@@ -1130,6 +1130,26 @@ pub(super) fn post_to_pid(pid: pid_t, event: *mut c_void) -> bool {
         .is_some()
 }
 
+extern "C" {
+    pub(super) fn CGEventGetTimestamp(event: *mut c_void) -> u64;
+    pub(super) fn CGEventSetTimestamp(event: *mut c_void, timestamp: u64);
+}
+
+pub(super) fn stamp_time_if_unset(event: *mut c_void) {
+    unsafe {
+        if CGEventGetTimestamp(event) == 0 {
+            CGEventSetTimestamp(event, uptime_ns());
+        }
+    }
+}
+
+pub(super) fn uptime_ns() -> u64 {
+    extern "C" {
+        fn clock_gettime_nsec_np(clock_id: libc::clockid_t) -> u64;
+    }
+    unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) }
+}
+
 /// Stamp `(x, y)` as the event's window location via
 /// `CGEventSetWindowLocation`; a real click carries its window-local point
 /// there. Returns `true` when the SPI resolved.

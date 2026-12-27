@@ -739,6 +739,7 @@ fn physical_key_for_char(ch: char) -> Option<(u16, bool)> {
 /// Post a keyboard event to `pid` via SLEventPostToPid or fall back to
 /// CGEvent::post_to_pid.
 pub(super) fn post_keyboard_event(pid: i32, event: &CGEvent) {
+    super::skylight::stamp_time_if_unset(event.as_ptr().cast());
     #[cfg(test)]
     if pid_sink::active() {
         return pid_sink::record(pid, event);
@@ -1321,6 +1322,36 @@ mod tests {
         event::{CGEventType, EventField},
         event_source::CGEventSourceStateID,
     };
+
+    fn key_down() -> CGEvent {
+        CGEvent::new_keyboard_event(agent_event_source().unwrap(), 0, true).unwrap()
+    }
+
+    #[test]
+    fn a_pid_routed_key_event_carries_the_current_uptime() {
+        let _capture = pid_sink::Capture::start();
+        let event = key_down();
+        let before = crate::input::skylight::uptime_ns();
+        post_keyboard_event(1, &event);
+        let after = crate::input::skylight::uptime_ns();
+        let stamped = unsafe { crate::input::skylight::CGEventGetTimestamp(event.as_ptr().cast()) };
+        assert!(
+            (before..=after).contains(&stamped),
+            "{stamped} not in {before}..={after}"
+        );
+    }
+
+    #[test]
+    fn a_pid_routed_key_event_keeps_a_timestamp_it_has() {
+        let _capture = pid_sink::Capture::start();
+        let event = key_down();
+        unsafe { crate::input::skylight::CGEventSetTimestamp(event.as_ptr().cast(), 42) };
+        post_keyboard_event(1, &event);
+        assert_eq!(
+            unsafe { crate::input::skylight::CGEventGetTimestamp(event.as_ptr().cast()) },
+            42
+        );
+    }
 
     #[test]
     fn interrupted_chords_release_only_the_modifiers_that_went_down() {

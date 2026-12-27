@@ -41,7 +41,9 @@ const SCROLL_MOMENTUM_PHASE_FIELD: u32 = 123;
 // The event, batch, receipt and error types are the cross-platform contract
 // in `cua_driver_core::interactive_input`; this module is the macOS native
 // session behind it.
-use super::mouse::{button_number, mouse_event, post_mouse_event, PointerKind, WindowStamp};
+use super::mouse::{
+    button_number, gesture_time, mouse_event, post_mouse_event, PointerKind, WindowStamp,
+};
 use cua_driver_core::interactive_input::extract_integral;
 pub use cua_driver_core::interactive_input::{
     GesturePhase, InteractiveDeliveryMode, InteractiveInputBatch, InteractiveInputError,
@@ -248,7 +250,7 @@ struct NativeInputState {
     config: InteractiveInputConfig,
     source: CGEventSource,
     pressed_button: Option<PointerButton>,
-    click_group_id: i64,
+    gesture_time: i64,
     scroll_residual_x: f64,
     scroll_residual_y: f64,
     bounds: crate::windows::WindowBounds,
@@ -265,7 +267,7 @@ impl NativeInputState {
             config,
             source,
             pressed_button: None,
-            click_group_id: 1,
+            gesture_time: gesture_time(),
             scroll_residual_x: 0.0,
             scroll_residual_y: 0.0,
             bounds,
@@ -397,7 +399,7 @@ impl NativeInputState {
 
         if phase == PointerPhase::Down {
             self.pressed_button = Some(effective_button);
-            self.click_group_id = self.click_group_id.wrapping_add(1).max(1);
+            self.gesture_time = gesture_time();
         }
         self.post_pointer(
             &event,
@@ -526,7 +528,7 @@ impl NativeInputState {
         let stamp = WindowStamp {
             wid: self.config.window_id,
             location,
-            gesture: self.click_group_id,
+            gesture: self.gesture_time,
             click_state,
             button,
             subtype,
@@ -648,6 +650,70 @@ mod tests {
             state.prepare_target().is_ok(),
             "a display activates nothing"
         );
+    }
+
+    #[test]
+    fn a_background_press_shares_one_uptime_until_the_next_press() {
+        let capture = crate::input::mouse::post_sink::Capture::start(true);
+        let config = InteractiveInputConfig {
+            pid: 1,
+            window_id: 7,
+            region: None,
+            delivery_mode: InteractiveDeliveryMode::Background,
+            queue_capacity: 1,
+        };
+        let bounds = crate::windows::WindowBounds {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+        };
+        let source = crate::input::source::agent_event_source().unwrap();
+        let mut state = NativeInputState::new(config, source, bounds);
+        let before = gesture_time();
+        let press = |state: &mut NativeInputState| {
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                state
+                    .pointer(phase, Some(PointerButton::Left), 0.5, 0.5, &[])
+                    .unwrap();
+            }
+        };
+        press(&mut state);
+        state
+            .pointer(PointerPhase::Move, None, 0.6, 0.6, &[])
+            .unwrap();
+        press(&mut state);
+        state
+            .scroll(
+                0.5,
+                0.5,
+                0.0,
+                -3.0,
+                GesturePhase::None,
+                GesturePhase::None,
+                false,
+            )
+            .unwrap();
+        let after = gesture_time();
+        let times: Vec<i64> = capture.window_routing().iter().map(|f| f[3]).collect();
+        assert_eq!(times.len(), 6);
+        assert!(
+            (before..=after).contains(&times[0]),
+            "{} not in {before}..={after}",
+            times[0]
+        );
+        assert_eq!(
+            times[..3],
+            [times[0]; 3],
+            "first press, its up and the hover share one value"
+        );
+        assert_eq!(
+            times[3..],
+            [times[3]; 3],
+            "second press, its up and the scroll share one value"
+        );
+        assert!(times[3] > times[0], "{times:?}");
+        assert!(times[3] <= after, "{} > {after}", times[3]);
     }
 
     #[test]
