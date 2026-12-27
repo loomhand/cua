@@ -398,6 +398,7 @@ impl Dispatch {
         &self,
         target: Window,
         foreground: bool,
+        retain: bool,
     ) -> Result<Option<DesktopLease>> {
         let Some(owner) = &self.owner else {
             return Ok(None);
@@ -416,7 +417,8 @@ impl Dispatch {
                     return Ok(None);
                 };
                 loan.expire(Instant::now());
-                if self.mode == DesktopMode::Background
+                if retain
+                    && self.mode == DesktopMode::Background
                     && loan.phase == Phase::Holding
                     && loan.target == target
                     && foreground == (loan.mode != Mode::Background)
@@ -1039,6 +1041,28 @@ mod tests {
     const TARGET: Window = Window { id: 4, pid: 10 };
     const PRIOR: Window = Window { id: 5, pid: 11 };
 
+    struct SendProbe(crate::tool::ToolDef);
+
+    #[async_trait::async_trait]
+    impl crate::tool::Tool for SendProbe {
+        fn def(&self) -> &crate::tool::ToolDef {
+            &self.0
+        }
+
+        async fn invoke(&self, args: serde_json::Value) -> crate::protocol::ToolResult {
+            let sent = if args["delivery_mode"] == "foreground" {
+                Dispatch::current().admit()
+            } else {
+                Worker::begin(TARGET, PRIOR, Mode::Active, |_| Ok(()))
+                    .and_then(|worker| worker.validate(|| Ok(())))
+            };
+            match sent {
+                Ok(()) => crate::protocol::ToolResult::text("input delivered"),
+                Err(error) => crate::protocol::ToolResult::error(error.to_string()),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn direct_input_skips_focus_work_but_still_honors_stop() {
         let dispatch = DesktopMode::Foreground
@@ -1570,7 +1594,7 @@ mod tests {
             DesktopMode::Foreground
                 .scope(async {
                     let direct = Dispatch::current();
-                    let prepare = direct.prepare(TARGET, true);
+                    let prepare = direct.prepare(TARGET, true, true);
                     tokio::pin!(prepare);
                     tokio::select! {
                         biased;
@@ -1583,7 +1607,7 @@ mod tests {
                     assert!(restored.load(Ordering::SeqCst));
                     direct.start_action(TARGET);
                     direct.admit().unwrap();
-                    assert!(direct.prepare(TARGET, true).await.unwrap().is_none());
+                    assert!(direct.prepare(TARGET, true, true).await.unwrap().is_none());
                     direct.start_action(TARGET);
                     direct.admit().unwrap();
                 })
@@ -1721,6 +1745,45 @@ mod tests {
             Some(FocusCleanupError::Restore(_))
         ));
 
+        let mut registry = crate::tool::ToolRegistry::new();
+        registry.register(Box::new(SendProbe(crate::tool::ToolDef {
+            name: "click".into(),
+            description: "test input".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+        })));
+        for (mode, delivery) in [
+            (Mode::Background, "background"),
+            (Mode::Active, "foreground"),
+        ] {
+            let clicked = request(async {
+                let worker = Worker::begin(TARGET, PRIOR, mode, |_| Ok(())).unwrap();
+                worker.checked(desktop().snapshot().epoch).unwrap();
+                worker.run(|| Ok(())).unwrap();
+                drop(worker);
+                registry
+                    .invoke(
+                        "click",
+                        serde_json::json!({
+                            "pid": TARGET.pid, "window_id": TARGET.id, "element_token": "x",
+                            "verify_hit": true, "delivery_mode": delivery,
+                        }),
+                    )
+                    .await
+            })
+            .await
+            .unwrap();
+            assert_ne!(
+                clicked.is_error,
+                Some(true),
+                "a verify_hit click yields any loan its request holds: {delivery} {:?}",
+                clicked.content
+            );
+        }
+
         let other = Window { id: 6, ..TARGET };
         request(async {
             let worker = Worker::begin(TARGET, PRIOR, Mode::Background, |_| Ok(())).unwrap();
@@ -1728,7 +1791,10 @@ mod tests {
             worker.run(|| Ok(())).unwrap();
             drop(worker);
             desktop().publish(Event::Close(TARGET));
-            Dispatch::current().prepare(other, false).await.unwrap();
+            Dispatch::current()
+                .prepare(other, false, true)
+                .await
+                .unwrap();
             let worker = Worker::begin(other, PRIOR, Mode::Background, |_| Ok(())).unwrap();
             desktop().publish(Event::Close(other));
             assert!(worker.checked(desktop().snapshot().epoch).is_err());
@@ -1843,7 +1909,10 @@ mod tests {
                 .get()
                 .is_none());
             drop(worker);
-            Dispatch::current().prepare(other, false).await.unwrap();
+            Dispatch::current()
+                .prepare(other, false, true)
+                .await
+                .unwrap();
         })
         .await
         .unwrap();
@@ -1883,7 +1952,10 @@ mod tests {
                     .await
                     .unwrap();
             }
-            Dispatch::current().prepare(other, true).await.unwrap();
+            Dispatch::current()
+                .prepare(other, true, true)
+                .await
+                .unwrap();
             assert!(desktop().lock().loan.is_none());
             assert!(Dispatch::current().check().is_ok());
         })

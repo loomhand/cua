@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use cua_driver_core::hit_check::{Hit, HitRefused};
 use cua_driver_core::single_flight::{run_within, Claim, Refusal, SingleFlight, Unanswered};
 
 use anyhow::{bail, Context};
@@ -1002,6 +1003,8 @@ pub(crate) type PointShapeChain = (
 /// Budget for the presence hit-test's UIA work. Short: a hover cursor that
 /// misses its deadline just falls back to the arrow.
 const POINT_SHAPE_TIMEOUT: Duration = Duration::from_millis(150);
+/// `click` `verify_hit`: the hover, the hit test and the ancestor walk.
+const HIT_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 /// An element action's read of the element's state.
 const ELEMENT_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// An element action's scroll of an off-screen element into view.
@@ -1028,6 +1031,62 @@ pub(crate) fn point_shape_chain(sx: i32, sy: i32) -> Option<PointShapeChain> {
     )
     .ok()
     .flatten()
+}
+
+/// Reads `target`'s live centre, runs `hover` there and hit-tests there in one
+/// UI Automation call, so no other call takes the gate between them.
+pub(crate) fn element_centre_and_hit(
+    target: RetainedElement,
+    hover: impl FnOnce(i32, i32) -> bool + Send + 'static,
+) -> Result<((i32, i32), Hit), HitRefused> {
+    let unread = || HitRefused::unavailable("reading the element's centre failed".to_owned());
+    run_uia_with_deadline(
+        "verify_hit",
+        HIT_CHECK_TIMEOUT,
+        "a hit_check_unavailable refusal",
+        move || {
+            if !target.is_uia() {
+                return None;
+            }
+            // Keep this first so COM interfaces drop before CoUninitialize.
+            let _com = ComInit::new();
+            // The snapshot store keeps its own reference; this borrow is never released.
+            let element = std::mem::ManuallyDrop::new(unsafe {
+                IUIAutomationElement::from_raw(target.as_ptr() as *mut _)
+            });
+            let r = unsafe { element.CurrentBoundingRectangle() }.ok()?;
+            if r.right <= r.left || r.bottom <= r.top {
+                return Some(None);
+            }
+            let at = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            let hit = hover(at.0, at.1)
+                .then(|| element_hit_at(&element, at))
+                .flatten();
+            Some(Some((at, hit.unwrap_or(Hit::Unavailable))))
+        },
+    )
+    .ok()
+    .flatten()
+    .ok_or_else(unread)?
+    .ok_or_else(HitRefused::no_centre)
+}
+
+fn element_hit_at(target: &IUIAutomationElement, (x, y): (i32, i32)) -> Option<Hit> {
+    let uia = get_uia()?;
+    unsafe {
+        let hit = uia
+            .ElementFromPoint(windows::Win32::Foundation::POINT { x, y })
+            .ok()?;
+        let walker = uia.ControlViewWalker().ok()?;
+        Some(Hit::of(
+            hit,
+            |element| Ok(walker.GetParentElement(element).ok()),
+            |element| {
+                uia.CompareElements(element, target)
+                    .map(|same| same.as_bool())
+            },
+        ))
+    }
 }
 
 /// Run `read` on `element` on a worker thread within `timeout`, under `pid`'s

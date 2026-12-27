@@ -717,42 +717,39 @@ pub fn send_click_synthesized_desktop_mods(
     send_click_synthesized_mods_impl(target, sx, sy, count, button, modifiers, ClickMode::Desktop)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum ClickMode {
-    NonActivating,
-    Window,
-    Desktop,
+/// Move the pointer to a screen point and let hover state settle; whether it is
+/// there then.
+pub fn hover_for_click(sx: i32, sy: i32) -> bool {
+    if Dispatch::current().admit().is_err() {
+        return false;
+    }
+    unsafe {
+        if SetCursorPos(sx, sy).is_err()
+            || SendInput(
+                &[absolute_move(sx, sy)],
+                std::mem::size_of::<INPUT>() as i32,
+            ) != 1
+        {
+            return false;
+        }
+        sleep(Duration::from_millis(150));
+        let mut at = POINT::default();
+        GetCursorPos(&mut at).is_ok() && cursor_still_at_injected_click(at.x, at.y, sx, sy)
+    }
 }
 
-fn send_click_synthesized_mods_impl(
+/// Left click where [`hover_for_click`] left the pointer, in the window the
+/// caller fronted. Nothing moves before the press or after the release.
+pub fn send_click_synthesized_positioned(
     target: u64,
     sx: i32,
     sy: i32,
     count: usize,
-    button: &str,
-    modifiers: &[&str],
-    mode: ClickMode,
 ) -> Result<()> {
-    // Desktop clicks let Windows route the screen point without changing focus first.
-    let activate = mode == ClickMode::Window;
-    let restack = mode == ClickMode::NonActivating;
-    let target = HWND(target as *mut _);
-    if target.0.is_null() {
-        bail!("invalid target hwnd");
-    }
-    if let Some(msg) = crate::input::post_message_blocked_by_uipi(target.0 as u64) {
-        // Same UIPI defense as PostMessage path — SendInput from non-UIAccess
-        // would fail just as silently as PostMessage when target is at higher
-        // integrity. Surface the diagnostic early.
-        bail!(msg);
-    }
+    send_click_synthesized_mods_impl(target, sx, sy, count, "left", &[], ClickMode::Positioned)
+}
 
-    let (down_flag, up_flag) = match button {
-        "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-        "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-        _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-    };
-
+fn absolute_move(sx: i32, sy: i32) -> INPUT {
     // Convert screen pixel coords to normalized absolute coords spanning the
     // virtual desktop (0..65535 across the union of all monitors). This is
     // what `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` expects.
@@ -778,7 +775,7 @@ fn send_click_synthesized_mods_impl(
     let (norm_x, norm_y) =
         crate::virtualdesk::to_virtualdesk_absolute(sx, sy, vd_x, vd_y, vd_w, vd_h);
 
-    let move_input = INPUT {
+    INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
@@ -790,7 +787,47 @@ fn send_click_synthesized_mods_impl(
                 dwExtraInfo: 0,
             },
         },
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ClickMode {
+    NonActivating,
+    Window,
+    Positioned,
+    Desktop,
+}
+
+fn send_click_synthesized_mods_impl(
+    target: u64,
+    sx: i32,
+    sy: i32,
+    count: usize,
+    button: &str,
+    modifiers: &[&str],
+    mode: ClickMode,
+) -> Result<()> {
+    // Desktop clicks let Windows route the screen point without changing focus first.
+    let activate = matches!(mode, ClickMode::Window | ClickMode::Positioned);
+    let restack = mode == ClickMode::NonActivating;
+    let target = HWND(target as *mut _);
+    if target.0.is_null() {
+        bail!("invalid target hwnd");
+    }
+    if let Some(msg) = crate::input::post_message_blocked_by_uipi(target.0 as u64) {
+        // Same UIPI defense as PostMessage path — SendInput from non-UIAccess
+        // would fail just as silently as PostMessage when target is at higher
+        // integrity. Surface the diagnostic early.
+        bail!(msg);
+    }
+
+    let (down_flag, up_flag) = match button {
+        "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
     };
+
+    let move_input = absolute_move(sx, sy);
     let down_input = INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
@@ -821,7 +858,7 @@ fn send_click_synthesized_mods_impl(
     unsafe {
         // Save previous foreground + cursor position so we can restore.
         let prev_fg = GetForegroundWindow();
-        let prev_cursor = if mode == ClickMode::Desktop {
+        let prev_cursor = if matches!(mode, ClickMode::Desktop | ClickMode::Positioned) {
             None
         } else {
             saved_cursor()
@@ -880,7 +917,17 @@ fn send_click_synthesized_mods_impl(
                 );
             }
         }
-        let _ = SetCursorPos(sx, sy);
+        if mode == ClickMode::Positioned {
+            let mut at = POINT::default();
+            if GetCursorPos(&mut at).is_err() || !cursor_still_at_injected_click(at.x, at.y, sx, sy)
+            {
+                refuse_foreground!(
+                    "the pointer left ({sx}, {sy}) after the hit test; no mouse input was sent"
+                );
+            }
+        } else {
+            let _ = SetCursorPos(sx, sy);
+        }
 
         // Windows can clamp a successful move if the clip changes. Check
         // before pressing any modifiers. A displaced pointer may now belong
@@ -913,7 +960,8 @@ fn send_click_synthesized_mods_impl(
             // records act at the current pointer position; adding ABSOLUTE to
             // them can prevent retained-mode controls from seeing the press.
             let events = [move_input, down_input, up_input];
-            let sent = SendInput(&events, std::mem::size_of::<INPUT>() as i32);
+            let events = &events[usize::from(mode == ClickMode::Positioned)..];
+            let sent = SendInput(events, std::mem::size_of::<INPUT>() as i32);
             if sent as usize != events.len() {
                 sent_ok = false;
                 break;

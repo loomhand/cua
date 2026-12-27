@@ -31,9 +31,10 @@ pub use keyboard::{
     send_text_synthesized_paced_after_focus, wait_for_focused_descendant,
 };
 pub use mouse::{
-    has_chromium_descendant, is_chromium_target_window, post_click, post_click_screen,
-    send_click_synthesized, send_click_synthesized_active_mods,
-    send_click_synthesized_desktop_mods, send_click_synthesized_mods, send_wheel_synthesized,
+    has_chromium_descendant, hover_for_click, is_chromium_target_window, post_click,
+    post_click_screen, send_click_synthesized, send_click_synthesized_active_mods,
+    send_click_synthesized_desktop_mods, send_click_synthesized_mods,
+    send_click_synthesized_positioned, send_wheel_synthesized,
 };
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HWND};

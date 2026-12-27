@@ -93,6 +93,7 @@ pub mod element_frame;
 pub mod element_query;
 pub mod element_token;
 pub mod health_report;
+pub mod hit_check;
 pub mod image_defaults;
 pub mod image_utils;
 pub mod interactive_input;

@@ -68,6 +68,11 @@ impl Ax {
         unsafe { Self::adopt(AXUIElementCreateApplication(pid)) }
     }
 
+    /// The element that answers for whatever application is at a screen point.
+    pub fn system_wide() -> Option<Self> {
+        unsafe { Self::adopt(AXUIElementCreateSystemWide()) }
+    }
+
     /// `pid`'s application element, whose reads give up after `seconds`.
     pub fn app_within(pid: i32, seconds: f32) -> Option<Self> {
         let app = Self::app(pid)?;
@@ -168,6 +173,7 @@ pub const kAXValueCFRangeType: AXValueType = 4;
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     pub fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+    fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     pub fn AXUIElementCopyAttributeValue(
         element: AXUIElementRef,
         attribute: CFStringRef,
@@ -1033,6 +1039,15 @@ pub(super) unsafe fn element_of(value: &CFType) -> Option<Ax> {
 /// `element` must be valid.
 pub unsafe fn copy_element_attr(element: AXUIElementRef, attr_name: &str) -> Option<Ax> {
     element_of(&copy_attr(element, attr_name).ok()?)
+}
+
+/// `element`'s parent, or `None` at the root; a failed read is an error.
+///
+/// # Safety
+///
+/// `element` must be valid.
+pub(crate) unsafe fn parent_element(element: AXUIElementRef) -> Result<Option<Ax>, AXError> {
+    Ok(read_optional_attr(element, "AXParent")?.and_then(|parent| element_of(&parent)))
 }
 
 /// `element` and its `AXParent` chain, at most `max` elements, each read only

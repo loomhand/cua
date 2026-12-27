@@ -3,6 +3,7 @@
 
 use crate::foreground_error::foreground_input_error;
 use cua_driver_core::desktop_state::spawn_blocking;
+use cua_driver_core::hit_check::HitRefused;
 use cua_driver_core::{action_record::ActionTransport, protocol::ToolResult};
 use serde_json::json;
 
@@ -649,6 +650,57 @@ impl super::backend::Native {
 }
 
 impl super::backend::Native {
+    /// Fronts the element's window, moves the pointer to its centre and clicks
+    /// there only when the element on top is this one or inside it.
+    async fn verified_hit_click(
+        &self,
+        element: RetainedElement,
+        hwnd: u64,
+        idx: usize,
+        count: usize,
+        cursor_key: &str,
+    ) -> ToolResult {
+        let (cx, cy) = element.center;
+        let admitted = Some(element.clone());
+        if let Err(refusal) =
+            resolve_onscreen_point_with_scroll(&admitted, hwnd, idx, cx, cy, "a verify_hit click")
+        {
+            return refusal;
+        }
+        let sent = spawn_blocking(move || {
+            let window = windows::Win32::Foundation::HWND(hwnd as *mut _);
+            anyhow::ensure!(
+                unsafe { crate::input::force_foreground_assisted(window) }.0,
+                HitRefused::not_in_front()
+            );
+            let dispatch = cua_driver_core::desktop_state::Dispatch::current();
+            let (at, hit) =
+                crate::uia::windows_enum::element_centre_and_hit(element, move |x, y| {
+                    dispatch.run(|| crate::input::hover_for_click(x, y))
+                })?;
+            hit.admit(at)?;
+            crate::input::send_click_synthesized_positioned(hwnd, at.0, at.1, count)?;
+            anyhow::Ok(at)
+        })
+        .await;
+        match sent {
+            Ok(Ok((x, y))) => {
+                self.state
+                    .cursor_registry
+                    .click(cursor_key, f64::from(x), f64::from(y));
+                ToolResult::text(format!(
+                    "✅ Hit test at the centre ({x},{y}) of element [{idx}] found it; posted a left SendInput click there with window 0x{hwnd:x} in front."
+                ))
+                .with_structured(json!({ "path": "pixel", "verified": false, "effect": "unverifiable" }))
+            }
+            Ok(Err(error)) => match error.downcast_ref::<HitRefused>() {
+                Some(refused) => refused.result(),
+                None => foreground_input_error(error, hwnd),
+            },
+            Err(e) => ToolResult::error(format!("Task error: {e}")),
+        }
+    }
+
     pub(super) async fn deliver_click(
         &self,
         input: cua_driver_core::os_backend::Input<Self, cua_driver_core::os_backend::Click>,
@@ -669,6 +721,7 @@ impl super::backend::Native {
                     count,
                     modifiers,
                     action,
+                    verify_hit,
                     recorded,
                     ..
                 },
@@ -870,6 +923,12 @@ impl super::backend::Native {
         } else {
             None
         };
+
+        if let (true, Some(idx), Some(element)) = (verify_hit, elem_idx, &admitted) {
+            return self
+                .verified_hit_click(element.clone(), hwnd, idx, count, &cursor_key)
+                .await;
+        }
 
         // Arm this only after capture admission so stale or mismatched IDs have
         // no native side effect before the click is refused.
@@ -2013,6 +2072,27 @@ mod background_middle_click_tests {
                 text.contains("on this event kind (mouse_click). Act on"),
                 "{text}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod verify_hit_tests {
+    use cua_driver_core::tool::Tool;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn verify_hit_without_an_element_or_with_another_gesture_is_refused_before_any_input() {
+        let tool = super::ToolState::new(None).tool(cua_driver_core::os_backend::Operation::Click);
+        for args in [
+            json!({"pid": 1, "window_id": 2, "x": 10, "y": 10, "verify_hit": true}),
+            json!({"pid": 1, "window_id": 2, "verify_hit": true}),
+            json!({"pid": 1, "element_token": "s00000001:1", "button": "right", "verify_hit": true}),
+        ] {
+            let result = tool.invoke(args.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{args}");
+            let structured = result.structured_content.expect("structured refusal");
+            assert_eq!(structured["code"], "invalid_arguments", "{args}");
         }
     }
 }

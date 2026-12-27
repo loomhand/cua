@@ -505,6 +505,7 @@ impl FocusClick<'_> {
                     modifiers: Vec::new(),
                     action: if focus_only { "focus" } else { "press" }.into(),
                     debug_image_out: None,
+                    verify_hit: false,
                     recorded: None,
                 },
                 desktop: false,
@@ -617,6 +618,8 @@ pub struct Click {
     pub action: String,
     /// Where to write an image of the clicked point, for diagnostics.
     pub debug_image_out: Option<String>,
+    /// Click only where a hit test finds the element: see [`crate::hit_check`].
+    pub verify_hit: bool,
     /// Set when the call's turn is being recorded. A backend that moves the
     /// aim while it prepares the target captures the final one here.
     pub recorded: Option<Arc<crate::recording::DispatchClick>>,
@@ -676,8 +679,21 @@ impl<B: OsBackend> Input<B, Click> {
             modifiers: args.str_array("modifier"),
             action,
             debug_image_out: args.opt_str("debug_image_out"),
+            verify_hit: args.bool_or("verify_hit", false),
             recorded: None,
         };
+        if click.verify_hit
+            && (args["element_token"].is_null()
+                || !args["x"].is_null()
+                || !args["y"].is_null()
+                || click.action != "press"
+                || click.button != "left"
+                || !click.modifiers.is_empty())
+        {
+            return Err(invalid(
+                "click.verify_hit needs an element_token, the default press action, the left button, and no modifier or x, y.",
+            ));
+        }
         let input = Input::resolve(os, args, call, click, desktop, pid)?;
         require_point(args, "click", input.index().is_some())?;
         if input.index().is_some() && input.call.capture_id.is_some() {
@@ -686,6 +702,20 @@ impl<B: OsBackend> Input<B, Click> {
             ));
         }
         Ok(input)
+    }
+}
+
+#[test]
+fn verify_hit_is_an_argument_of_a_macos_or_windows_click_only() {
+    for (platform, known) in [
+        (Platform::Macos, true),
+        (Platform::Windows, true),
+        (Platform::Linux, false),
+    ] {
+        let click = super::Operation::Click.definition(platform);
+        let args = json!({"pid": 1, "element_token": "s00000001:1", "verify_hit": true});
+        let unknown = crate::tool::unknown_argument(&click, &args);
+        assert_eq!(unknown.is_none(), known, "{platform:?} {unknown:?}");
     }
 }
 

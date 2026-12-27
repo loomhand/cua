@@ -23,6 +23,7 @@ use crate::ax::snapshot::{ClickTarget, RetainedElement};
 
 use cua_driver_core::background_input::BackgroundAction;
 use cua_driver_core::desktop_state::{desktop, spawn_blocking, Dispatch};
+use cua_driver_core::hit_check::{Hit, HitRefused};
 use cua_driver_core::interactive_input::PointerButton;
 use cua_driver_core::pacing::poll_until;
 use cua_driver_core::protocol::ToolResult;
@@ -31,8 +32,8 @@ use serde_json::Value;
 use crate::apps;
 use crate::ax::bindings::{
     ancestry, copy_bool_attr, copy_children, copy_element_attr, copy_string_attr,
-    element_at_screen_position, is_self_or_ancestor, kAXErrorSuccess, perform_action,
-    AXUIElementRef, Ax,
+    element_at_screen_position, is_self_or_ancestor, kAXErrorSuccess, parent_element,
+    perform_action, AXUIElementRef, Ax,
 };
 use crate::input::mouse::{button_named, click_desktop, click_pid, Aim, PidClick};
 use crate::key_focus_guard::{stacked, KEY_FOCUS};
@@ -243,6 +244,9 @@ fn click_refusal(
     }
     if let Some(refusal) = error.downcast_ref::<LinkPointRefusal>() {
         return Some(refusal.to_tool_result());
+    }
+    if let Some(refusal) = error.downcast_ref::<HitRefused>() {
+        return Some(refusal.result());
     }
     super::element_disabled_error(pid, wid, error, foreground).or_else(|| input_refusal(error))
 }
@@ -808,6 +812,7 @@ impl super::backend::Native {
                     modifiers,
                     action,
                     debug_image_out,
+                    verify_hit,
                     recorded: _,
                 },
         } = input;
@@ -878,6 +883,7 @@ impl super::backend::Native {
                 modifiers: modifiers.clone(),
                 cursor_key: cursor_key.clone(),
                 prompt,
+                verify_hit,
             };
             let state = self.state.clone();
             // The worker keeps the desktop lane and the retained element through
@@ -2159,6 +2165,7 @@ struct ElementClick {
     prompt: PromptInput,
     modifiers: Vec<String>,
     cursor_key: String,
+    verify_hit: bool,
 }
 
 /// Refuse a disabled element. The activation settles first when the click just
@@ -2187,6 +2194,9 @@ impl ElementClick {
         mut self,
         state: &ToolState,
     ) -> Result<(Aim, PixelElementOrigin, ActionWindowSnapshot), ToolResult> {
+        if self.verify_hit {
+            return Err(self.verified_hit_click(state));
+        }
         let (pid, wid, idx) = (self.pid, self.wid, self.idx);
         let ptr = self.element.as_ptr();
         let element = ptr as AXUIElementRef;
@@ -2410,6 +2420,64 @@ impl ElementClick {
     fn error(&self, error: anyhow::Error, action: &str) -> ToolResult {
         click_refusal(self.pid, self.wid, self.foreground, &error)
             .unwrap_or_else(|| ToolResult::error(format!("{action} failed: {error}")))
+    }
+
+    /// Fronts the window, moves the pointer to the element's centre and clicks
+    /// there only when the element on top is this one or inside it.
+    fn verified_hit_click(&self, state: &ToolState) -> ToolResult {
+        let (pid, wid, idx, prompt) = (self.pid, self.wid, self.idx, self.prompt);
+        let mut clicked = None;
+        let click = || {
+            ensure_enabled(self.element.as_ptr(), "click", true)?;
+            let element = self.element.as_ptr() as AXUIElementRef;
+            let center = unsafe { crate::ax::bindings::element_screen_center(element) }
+                .ok_or_else(HitRefused::no_centre)?;
+            let check = || {
+                ensure_observed_identity(&self.element)?;
+                ensure_sheet_target(&self.element)?;
+                Ok(self.hit_at(center).admit(center)?)
+            };
+            let button = PointerButton::Left;
+            click_desktop(prompt, center, button, self.count, &[], false, &check)?;
+            clicked = Some(center);
+            Ok(())
+        };
+        let sent = ensure_observed_identity(&self.element)
+            .and_then(|()| ensure_sheet_target(&self.element))
+            .and_then(|_| {
+                anyhow::ensure!(
+                    super::bring_to_front::activate_exact_window_blocking(pid, wid),
+                    HitRefused::not_in_front()
+                );
+                crate::input::skylight::with_foreground_hid_activation(pid, wid, click)
+            });
+        if let Err(error) = sent {
+            return self.error(error, "click.verify_hit");
+        }
+        if let Some((x, y)) = clicked {
+            state.cursor_registry.click(&self.cursor_key, x, y);
+        }
+        element_pointer_result(
+            pid,
+            idx,
+            "a hit-tested click",
+            ElementPointerDelivery::ForegroundHid,
+        )
+    }
+
+    /// What the element on top at a screen point is to this one.
+    fn hit_at(&self, (x, y): (f64, f64)) -> Hit {
+        let (Some(target), Some(hit)) = (
+            self.element.ax(),
+            Ax::system_wide().and_then(|screen| screen.at(x, y)),
+        ) else {
+            return Hit::Unavailable;
+        };
+        Hit::of(
+            hit,
+            |element| unsafe { parent_element(**element) },
+            |element| Ok(*element == *target),
+        )
     }
 
     /// Click the element's centre. `known_bounds` is its window's frame, when
@@ -4129,6 +4197,23 @@ mod tests {
         assert_eq!(props["capture_id"]["type"], "string");
     }
 
+    #[tokio::test]
+    async fn verify_hit_without_an_element_or_with_another_gesture_is_refused_before_any_input() {
+        use cua_driver_core::tool::Tool;
+        let tool = std::sync::Arc::new(ToolState::new(false, true, None))
+            .tool(cua_driver_core::os_backend::Operation::Click);
+        for args in [
+            serde_json::json!({"pid": 1, "window_id": 2, "x": 10, "y": 10, "verify_hit": true}),
+            serde_json::json!({"pid": 1, "window_id": 2, "verify_hit": true}),
+            serde_json::json!({"pid": 1, "element_token": "s00000001:1", "button": "right", "verify_hit": true}),
+        ] {
+            let result = tool.invoke(args.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{args}");
+            let structured = result.structured_content.expect("structured refusal");
+            assert_eq!(structured["code"], "invalid_arguments", "{args}");
+        }
+    }
+
     /// Regression for the Swift→Rust port gap: only a raw background left
     /// click with an exact window may intentionally activate the target
     /// without raising it. Other background buttons retain strict suppression,
@@ -5522,6 +5607,7 @@ mod tests {
                     modifiers: Vec::new(),
                     action: "press".into(),
                     debug_image_out: None,
+                    verify_hit: false,
                     recorded: None,
                 },
                 desktop: false,
