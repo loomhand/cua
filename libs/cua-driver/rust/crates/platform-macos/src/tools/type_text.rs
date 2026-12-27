@@ -277,19 +277,7 @@ impl super::backend::Native {
             delivered_chars,
         } = outcome;
         if let Some(delivered) = delivered_chars.filter(|delivered| *delivered < char_count) {
-            return ToolResult::error(format!(
-                "type_text incomplete: delivered {delivered} of {char_count} character(s){detail}; \
-                 retry only the remaining suffix"
-            ))
-            .with_structured(serde_json::json!({
-                "code": "type_text_incomplete",
-                "path": path,
-                "effect": "partial",
-                "requested_chars": char_count,
-                "delivered_chars": delivered,
-                "retryable": true,
-                "retry_from_character": delivered,
-            }));
+            return incomplete_result(path, &detail, char_count, delivered);
         }
 
         // On web content AXValue is no evidence about the renderer: it can show
@@ -493,6 +481,45 @@ fn synthesis_preflight(
         per_character_ms,
         max_chunk_chars,
     })
+}
+
+/// The reply for a send whose read-back shows fewer characters than were sent.
+fn incomplete_result(
+    path: &'static str,
+    detail: &str,
+    char_count: usize,
+    delivered: usize,
+) -> ToolResult {
+    if delivered == 0 {
+        return ToolResult::error(format!(
+            "type_text unconfirmed: sent {char_count} character(s){detail} but the field showed no \
+             change, so the effect is unknown; read the field before typing again"
+        ))
+        .with_structured(serde_json::json!({
+            "code": "type_text_incomplete",
+            "path": path,
+            "effect": "indeterminate",
+            "requested_chars": char_count,
+            "retryable": false,
+            "escalation": {
+                "recommended": "get_window_state",
+                "reason": "The keys were sent but the field showed no change, so it may lag or not echo them. Read the field before deciding whether to type again; do not retry blindly."
+            },
+        }));
+    }
+    ToolResult::error(format!(
+        "type_text incomplete: delivered {delivered} of {char_count} character(s){detail}; \
+         retry only the remaining suffix"
+    ))
+    .with_structured(serde_json::json!({
+        "code": "type_text_incomplete",
+        "path": path,
+        "effect": "partial",
+        "requested_chars": char_count,
+        "delivered_chars": delivered,
+        "retryable": true,
+        "retry_from_character": delivered,
+    }))
 }
 
 fn synthesis_refusal_result(
@@ -2236,6 +2263,34 @@ mod tests {
             TypedProgress::Complete,
             "a successful one-call AX insertion remains eligible regardless of size"
         );
+    }
+
+    #[test]
+    fn a_send_the_field_showed_no_change_for_is_not_retried_from_zero() {
+        let unchanged = incomplete_result(PATH_KEY_EVENTS, "", 5, 0);
+        let structured = unchanged
+            .structured_content
+            .clone()
+            .expect("structured result");
+        assert_eq!(structured["retryable"], false);
+        assert!(structured.get("retry_from_character").is_none());
+        assert_eq!(structured["effect"], "indeterminate");
+        assert_eq!(structured["escalation"]["recommended"], "get_window_state");
+        let cua_driver_core::protocol::Content::Text { text, .. } = &unchanged.content[0] else {
+            panic!("a text reply");
+        };
+        assert!(!text.contains("retry only the remaining suffix"), "{text}");
+        assert!(
+            text.contains("read the field before typing again"),
+            "{text}"
+        );
+
+        let partial = incomplete_result(PATH_KEY_EVENTS, "", 5, 2)
+            .structured_content
+            .expect("structured result");
+        assert_eq!(partial["retryable"], true);
+        assert_eq!(partial["retry_from_character"], 2);
+        assert_eq!(partial["effect"], "partial");
     }
 
     #[test]
