@@ -73,6 +73,14 @@ use x11rb::rust_connection::RustConnection;
 const CLICK_DELAY_MS: u64 = 35;
 pub(crate) const DOUBLE_CLICK_DELAY_MS: u64 = 50;
 
+static CLICK_HOLD: LazyLock<Duration> = LazyLock::new(|| {
+    use cua_driver_core::pacing::{mouse_gap_from_raw, CLICK_GAP_ENV};
+    mouse_gap_from_raw(
+        std::env::var(CLICK_GAP_ENV).ok().as_deref(),
+        Duration::from_millis(CLICK_DELAY_MS),
+    )
+});
+
 /// How `type_text` paces key delivery on X11 (see
 /// [`cua_driver_core::pacing`] for the shared contract). The default,
 /// `delay_ms` 0, sends keys back to back with a server round trip every
@@ -3146,12 +3154,12 @@ fn connect_x11_for_input(req: Request<'_>) -> Result<(RustConnection, usize)> {
 /// A verified foreground window gets a routed press, a distinct release,
 /// and a client queue barrier in Activated::report. Bare desktop XTest has
 /// no such target or barrier. Preserve its delivered hold interval.
-fn hold_unverified_tap(req: Request<'_>, ms: u64) {
+fn hold_unverified_tap(req: Request<'_>, hold: Duration) {
     use cua_driver_core::desktop_state::{Dispatch, Mode};
     if !matches!(Dispatch::current().focus_guard(),
         Some((Mode::Active | Mode::Borrowed, w)) if w.id != 0 && w.pid != 0)
     {
-        req.pause(Duration::from_millis(ms));
+        req.pause(hold);
     }
 }
 
@@ -3376,7 +3384,7 @@ pub fn send_click_with_modifiers(
         // binding (such as Tk's <Button-1>) receives one coherent click.
         req.send(|| conn.send_event(false, target.window, EventMask::BUTTON_PRESS, press))?
             .check()?;
-        req.pause(Duration::from_millis(CLICK_DELAY_MS));
+        req.pause(*CLICK_HOLD);
         conn.send_event(false, target.window, EventMask::BUTTON_PRESS, release)?
             .check()?;
 
@@ -3938,7 +3946,7 @@ pub fn send_key_xtest(req: Request<'_>, key: &str, modifiers: &[&str]) -> Result
     )?;
     // The server has routed the press before we queue its release.
     conn.get_input_focus()?.reply()?;
-    hold_unverified_tap(req, KEY_DELAY_MS);
+    hold_unverified_tap(req, Duration::from_millis(KEY_DELAY_MS));
     delivered.release_held()?;
     conn.flush()?;
     delivered.confirmed();
@@ -4059,7 +4067,7 @@ pub fn send_click_xtest_desktop_with_modifiers(
             })?;
             // Confirm the press before queueing the corresponding release.
             press.check()?;
-            hold_unverified_tap(req, CLICK_DELAY_MS);
+            hold_unverified_tap(req, *CLICK_HOLD);
             conn.xtest_fake_input(BUTTON_RELEASE_EVENT, button, 0, root, x as i16, y as i16, 0)?
                 .check()?;
             delivered.released(BUTTON_RELEASE_EVENT, button);

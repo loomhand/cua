@@ -4,6 +4,7 @@
 //! Input timing, text batching and the reporting budget for a step.
 //!
 //! Mouse, key and WebKit timings come from the macOS host environment.
+//! Linux X11 reads only [`CLICK_GAP_ENV`], for its button hold (default 35 ms).
 //! Only the host can opt into full report budgets for intermediate steps.
 //! Cursor motion never blocks dispatch. See `Skills/cua-driver/EMBEDDING.md`.
 
