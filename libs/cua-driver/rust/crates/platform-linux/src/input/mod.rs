@@ -3320,20 +3320,28 @@ pub fn send_focus_in(req: Request<'_>, xid: u64) -> Result<()> {
 
 /// Send a synthetic FocusOut event to restore focus state after send_focus_in.
 pub fn send_focus_out(req: Request<'_>, xid: u64) -> Result<()> {
-    let (conn, _) = connect_x11_for_input(req)?;
     let window = xid as u32;
 
-    let focus_out = FocusOutEvent {
-        response_type: FOCUS_OUT_EVENT,
-        detail: NotifyDetail::NONLINEAR,
-        sequence: 0,
-        event: window,
-        mode: NotifyMode::NORMAL,
+    let send = move |conn: &RustConnection| -> Result<()> {
+        let focus_out = FocusOutEvent {
+            response_type: FOCUS_OUT_EVENT,
+            detail: NotifyDetail::NONLINEAR,
+            sequence: 0,
+            event: window,
+            mode: NotifyMode::NORMAL,
+        };
+        conn.send_event(false, window, EventMask::FOCUS_CHANGE, focus_out)?;
+        Ok(())
     };
-
-    req.send(|| conn.send_event(false, window, EventMask::FOCUS_CHANGE, focus_out))?;
-    conn.flush()?;
-    Ok(())
+    let sent = connect_x11_for_input(req).and_then(|(conn, _)| {
+        send(&conn)?;
+        conn.get_input_focus()?.reply()?;
+        Ok(())
+    });
+    match req.abandoned() {
+        Some(action) if sent.is_err() => send_abandoned(action, send),
+        _ => sent,
+    }
 }
 
 /// Round-trip to the X server before the short-lived connection that sent
@@ -4623,6 +4631,44 @@ mod admission_tests {
         action.abandon();
         dragging.join().unwrap().unwrap_err();
         assert!(!held(), "the abandoned drag left button 1 held");
+    }
+
+    #[test]
+    fn a_synthetic_focus_out_restores_the_focus_past_the_deadline_and_after_abandon() {
+        let (_server, display) = private_display();
+        let _display = crate::test_env::x11_display(&display);
+        let (conn, screen) = RustConnection::connect(Some(&display)).unwrap();
+        let window = conn.generate_id().unwrap();
+        conn.create_window(
+            0,
+            window,
+            conn.setup().roots[screen].root,
+            0,
+            0,
+            50,
+            50,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::FOCUS_CHANGE),
+        )
+        .unwrap();
+        conn.map_window(window).unwrap();
+        conn.get_input_focus().unwrap().reply().unwrap();
+        let expired = action::Action::new(Duration::ZERO);
+        let abandoned = action::Action::new(Duration::from_secs(60));
+        abandoned.abandon();
+        for (action, state) in [(expired, "past the deadline"), (abandoned, "after abandon")] {
+            let sent = send_focus_out(Request::new(&action), window.into());
+            assert!(sent.is_ok(), "the FocusOut {state} was not sent: {sent:?}");
+            conn.get_input_focus().unwrap().reply().unwrap();
+            let reached = std::iter::from_fn(|| conn.poll_for_event().unwrap())
+                .any(|event| matches!(event, x11rb::protocol::Event::FocusOut(_)));
+            assert!(
+                reached,
+                "the FocusOut sent {state} did not reach the window"
+            );
+        }
     }
 }
 
