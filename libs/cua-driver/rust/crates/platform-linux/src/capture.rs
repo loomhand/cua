@@ -802,11 +802,21 @@ impl XShmSession {
 
         let (w, h) = (u32::from(geom.width), u32::from(geom.height));
         let layout = self.pixels.packed_layout(w, h, geom.depth)?;
-        let (drawable, offset, visual) = match pixmap {
-            Some((id, visual)) => (id, i16::try_from(geom.border_width)?, visual),
-            None => (window, 0, 0),
+        let (drawable, part, visual) = match pixmap {
+            Some((id, visual)) => {
+                let border = i32::from(geom.border_width);
+                let part = Rect {
+                    x: border,
+                    y: border,
+                    w,
+                    h,
+                };
+                (id, part, visual)
+            }
+            None => (window, on_screen_part(&self.conn, window, &geom)?, 0),
         };
-        self.ensure_buffer(layout.len)?;
+        let part_layout = self.pixels.packed_layout(part.w, part.h, geom.depth)?;
+        self.ensure_buffer(part_layout.len)?;
         let buffer = self
             .buffer
             .as_ref()
@@ -815,10 +825,10 @@ impl XShmSession {
             .conn
             .shm_get_image(
                 drawable,
-                offset,
-                offset,
-                geom.width,
-                geom.height,
+                i16::try_from(part.x)?,
+                i16::try_from(part.y)?,
+                u16::try_from(part.w)?,
+                u16::try_from(part.h)?,
                 u32::MAX,
                 u8::from(ImageFormat::Z_PIXMAP),
                 buffer.seg,
@@ -829,12 +839,14 @@ impl XShmSession {
             bail!("Unsupported or changed depth: {}", reply.depth);
         }
         let size = reply.size as usize;
-        if size != layout.len || size > buffer.map.len() {
+        if size != part_layout.len || size > buffer.map.len() {
             bail!(
-                "shm_get_image size {size} != expected {} ({w}x{h}, depth {}, stride {})",
-                layout.len,
+                "shm_get_image size {size} != expected {} ({}x{}, depth {}, stride {})",
+                part_layout.len,
+                part.w,
+                part.h,
                 reply.depth,
-                layout.stride
+                part_layout.stride
             );
         }
         let visual = if reply.visual == 0 {
@@ -842,8 +854,13 @@ impl XShmSession {
         } else {
             reply.visual
         };
+        let data = if (part.w, part.h) == (w, h) {
+            buffer.map[..size].to_vec()
+        } else {
+            pad_to_window(&buffer.map[..size], part, part_layout, layout)
+        };
         Ok(RawFrame {
-            data: buffer.map[..size].to_vec(),
+            data,
             w,
             h,
             decoder: self.pixels.decoder(w, h, reply.depth, visual, |vis| {
@@ -851,6 +868,53 @@ impl XShmSession {
             })?,
         })
     }
+}
+
+fn on_screen_part(
+    conn: &x11rb::rust_connection::RustConnection,
+    window: u32,
+    geom: &GetGeometryReply,
+) -> Result<Rect> {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let origin = conn.translate_coordinates(window, geom.root, 0, 0)?;
+    let screen = conn.get_geometry(geom.root)?;
+    let origin = origin.reply()?;
+    let screen = screen.reply()?;
+    let (x, y) = (i32::from(origin.dst_x), i32::from(origin.dst_y));
+    let visible = Rect {
+        x,
+        y,
+        w: geom.width.into(),
+        h: geom.height.into(),
+    }
+    .intersect(Rect {
+        x: 0,
+        y: 0,
+        w: screen.width.into(),
+        h: screen.height.into(),
+    })
+    .ok_or_else(|| anyhow!("window 0x{window:x} is entirely off-screen"))?;
+    Ok(Rect {
+        x: visible.x - x,
+        y: visible.y - y,
+        ..visible
+    })
+}
+
+fn pad_to_window(
+    data: &[u8],
+    part: Rect,
+    part_layout: PackedLayout,
+    layout: PackedLayout,
+) -> Vec<u8> {
+    let mut out = vec![0; layout.len];
+    let row = part.w as usize * layout.bytes_per_pixel;
+    let left = part.x as usize * layout.bytes_per_pixel;
+    for (y, src) in data.chunks(part_layout.stride).enumerate() {
+        let dst = (part.y as usize + y) * layout.stride + left;
+        out[dst..dst + row].copy_from_slice(&src[..row]);
+    }
+    out
 }
 
 struct RawFrame {
@@ -998,17 +1062,19 @@ impl XGetImageSession {
             );
         }
         let layout = self.pixels.packed_layout(w, h, geom.depth)?;
-        let need = layout.len;
+        let part = on_screen_part(&self.conn, window, &geom)?;
+        let part_layout = self.pixels.packed_layout(part.w, part.h, geom.depth)?;
+        let need = part_layout.len;
 
         let img = self
             .conn
             .get_image(
                 ImageFormat::Z_PIXMAP,
                 window,
-                0,
-                0,
-                geom.width,
-                geom.height,
+                i16::try_from(part.x)?,
+                i16::try_from(part.y)?,
+                u16::try_from(part.w)?,
+                u16::try_from(part.h)?,
                 !0u32,
             )
             .map_err(|e| anyhow!("get_image request: {e}"))?
@@ -1023,13 +1089,18 @@ impl XGetImageSession {
             bail!(
                 "XGetImage data length {} != expected {need} ({}x{})",
                 img.data.len(),
-                w,
-                h
+                part.w,
+                part.h
             );
         }
 
+        let data = if (part.w, part.h) == (w, h) {
+            img.data
+        } else {
+            pad_to_window(&img.data, part, part_layout, layout)
+        };
         Ok(RawFrame {
-            data: img.data,
+            data,
             w,
             h,
             decoder: self.pixels.decoder(w, h, img.depth, img.visual, |visual| {
@@ -1803,6 +1874,67 @@ mod tests {
         let result = capture_with_backends(42, empty, empty, |_| Ok(one_pixel()), None)
             .expect("fallback succeeds");
         assert_eq!(result, (one_pixel(), DisplayCoverage::Screen));
+    }
+
+    #[test]
+    fn window_partly_off_screen_captures_with_the_hidden_part_black() {
+        use std::io::{BufRead, BufReader};
+        use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+
+        let mut child = Command::new("Xvfb")
+            .args([
+                "-displayfd",
+                "1",
+                "-screen",
+                "0",
+                "640x480x24",
+                "-nolisten",
+                "tcp",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("install xvfb to run capture tests");
+        let stdout = child.stdout.take().unwrap();
+        let _server = XvfbServer { child: Some(child) };
+        let mut number = String::new();
+        BufReader::new(stdout).read_line(&mut number).unwrap();
+        let display = format!(":{}", number.trim());
+        let (conn, screen_num) =
+            x11rb::rust_connection::RustConnection::connect(Some(&display)).unwrap();
+        let screen = &conn.setup().roots[screen_num];
+        let window = conn.generate_id().unwrap();
+        conn.create_window(
+            screen.root_depth,
+            window,
+            screen.root,
+            -20,
+            450,
+            67,
+            43,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &CreateWindowAux::new().background_pixel(0x0017_5ba8),
+        )
+        .unwrap();
+        conn.map_window(window).unwrap().check().unwrap();
+        let mut shm = XShmSession::connect(display.clone()).unwrap();
+        let mut xget = XGetImageSession::connect(display).unwrap();
+        for frame in [
+            shm.capture_raw(window.into()).unwrap(),
+            xget.capture_raw(window.into()).unwrap(),
+        ] {
+            let png = raw_frame_png(frame);
+            assert_eq!(
+                cua_driver_core::image_utils::png_dimensions(&png).unwrap(),
+                (67, 43)
+            );
+            let rgba = decode_png_rgba(&png);
+            let pixel = |x: usize, y: usize| rgba[(y * 67 + x) * 4..(y * 67 + x) * 4 + 4].to_vec();
+            assert_eq!(pixel(30, 10), [0x17, 0x5b, 0xa8, 0xff]);
+            assert_eq!(pixel(5, 10), [0, 0, 0, 0xff]);
+            assert_eq!(pixel(30, 40), [0, 0, 0, 0xff]);
+        }
     }
 
     struct LiveFixture {
