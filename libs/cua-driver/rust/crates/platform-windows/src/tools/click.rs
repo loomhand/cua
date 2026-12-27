@@ -837,6 +837,12 @@ impl super::backend::Native {
                 }
             }
         };
+        if button == "middle" && delivery.is_background() {
+            return crate::input::delivery::background_unavailable_error(
+                hwnd,
+                EventKind::MouseClick,
+            );
+        }
         let capture_point = if call.capture_id.is_some() {
             if elem_idx.is_some() || x.is_none() || y.is_none() || hwnd_opt.is_none() {
                 return capture_admission_refusal(anyhow::anyhow!(
@@ -1976,6 +1982,38 @@ mod background_click_refusal_tests {
             "background_occluded",
             json!(["WindowsUiaInvoke", "WindowsUiaToggle"]),
         );
+    }
+}
+
+#[cfg(test)]
+mod background_middle_click_tests {
+    use cua_driver_core::{protocol::Content, tool::Tool};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_background_middle_click_is_refused_before_any_input() {
+        let tool = super::ToolState::new(None).tool(cua_driver_core::os_backend::Operation::Click);
+        for args in [
+            json!({"pid": 1, "window_id": 2, "x": 10, "y": 10, "button": "middle"}),
+            json!({"pid": 1, "window_id": 2, "x": 10, "y": 10, "button": "middle", "delivery_mode": "background"}),
+        ] {
+            let result = tool.invoke(args.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{args}");
+            let structured = result.structured_content.expect("structured refusal");
+            assert_eq!(structured["code"], "background_unavailable", "{args}");
+            assert_eq!(structured["effect"], "refused", "{args}");
+            assert_eq!(
+                structured["escalation"]["recommended"], "foreground",
+                "{args}"
+            );
+            let Content::Text { text, .. } = &result.content[0] else {
+                panic!("expected text content for {args}");
+            };
+            assert!(
+                text.contains("on this event kind (mouse_click). Act on"),
+                "{text}"
+            );
+        }
     }
 }
 

@@ -77,7 +77,8 @@ impl Operation {
                     in the visible window's screenshot. Choose exactly one addressing mode. Window scope requires \
                     pid. Desktop scope omits it.\n\nTry background first. Pixel clicks try UIA Invoke before \
                     PostMessage. If neither can deliver, background_unavailable signals that foreground input may be \
-                    needed. Foreground clicks can take focus. debug_image_out is unsupported.",
+                    needed. Foreground clicks can take focus. A background window click with middle is refused: pass \
+                    delivery_mode:\"foreground\". debug_image_out is unsupported.",
                 Macos => "Use element_token from the latest AX tree for this window. For custom surfaces use visible \
                     window screenshot x/y. Right-click on a token uses AXShowMenu. A double-click uses AXOpen where \
                     advertised, otherwise the element centre. Middle-click uses its centre. Use show_alternate_ui \
