@@ -475,7 +475,15 @@ fn bgra_to_captured(bgra: Vec<u8>, width: u32, height: u32) -> Result<CapturedIm
 
 /// Capture a window by HWND, returning raw PNG bytes.
 pub fn screenshot_window_bytes(hwnd: u64) -> Result<Vec<u8>> {
-    screenshot_window_image_with_source(hwnd).and_then(|(image, ..)| image.into_png())
+    let (image, occluded) = screenshot_window_image_with_occlusion(hwnd)?;
+    if occluded {
+        bail!(
+            "cannot capture occluded window 0x{hwnd:x}: screen-region fallback \
+               contains covering-window pixels. Call bring_to_front with this \
+               window_id and take a fresh snapshot, or use get_desktop_state."
+        );
+    }
+    image.into_png()
 }
 
 /// Capture a window by HWND. Returns `(image, occluded_flag)` — the
@@ -497,15 +505,7 @@ pub(crate) fn screenshot_window_image_with_occlusion(hwnd: u64) -> Result<(Captu
 pub(crate) fn screenshot_window_image_with_source(
     hwnd: u64,
 ) -> Result<(CapturedImage, CaptureSource, Option<FrameGeometry>)> {
-    let (image, source, geometry) = screenshot_window_mapped(hwnd)?;
-    if source.occluded() {
-        bail!(
-            "cannot capture occluded window 0x{hwnd:x}: screen-region fallback \
-               contains covering-window pixels. Call bring_to_front with this \
-               window_id and take a fresh snapshot, or use get_desktop_state."
-        );
-    }
-    Ok((image, source, geometry))
+    screenshot_window_mapped(hwnd)
 }
 
 /// Capture the final input point against the exact source frame. WGC frame
