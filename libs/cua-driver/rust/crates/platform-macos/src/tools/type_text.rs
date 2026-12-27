@@ -1078,15 +1078,19 @@ impl Insert<'_> {
         })
     }
 
-    /// The outcome of pid-routed keys that `(verified, delivered)` describes.
-    fn keys_outcome(&self, (verified, delivered_chars): (bool, Option<usize>)) -> TypeTextOutcome {
+    fn keystroke_detail(&self, via: &str) -> String {
         let terminal = if self.terminal {
             "terminal emulator, "
         } else {
             ""
         };
+        format!(" via {via} ({terminal}{}ms delay)", self.delay_ms)
+    }
+
+    /// The outcome of pid-routed keys that `(verified, delivered)` describes.
+    fn keys_outcome(&self, (verified, delivered_chars): (bool, Option<usize>)) -> TypeTextOutcome {
         TypeTextOutcome {
-            detail: format!(" via CGEvent ({terminal}{}ms delay)", self.delay_ms),
+            detail: self.keystroke_detail("CGEvent"),
             path: PATH_KEY_EVENTS,
             verified,
             delivered_chars,
@@ -1278,7 +1282,7 @@ fn type_in_foreground(insert: &Insert, prompt: PromptInput) -> anyhow::Result<Ty
         }
     };
     Ok(TypeTextDelivery::Typed(TypeTextOutcome {
-        detail: format!(" via foreground keystrokes ({delay_ms}ms delay)"),
+        detail: insert.keystroke_detail("foreground keystrokes"),
         path: path(fronted),
         verified,
         delivered_chars,
@@ -1589,7 +1593,8 @@ fn kitty_delivery(
         })
         .is_some();
     Some(TypeTextOutcome {
-        detail: " via AXValue (kitty commits it to the terminal as typed text)".to_string(),
+        detail: " via AXValue (terminal emulator, kitty commits it to the terminal as typed text)"
+            .to_string(),
         path: PATH_AX,
         verified: landed,
         delivered_chars: landed.then(|| text.chars().count()),
@@ -2414,6 +2419,27 @@ mod tests {
         assert_eq!(
             slow.keys_outcome((false, None)).detail,
             " via CGEvent (30ms delay)"
+        );
+    }
+
+    #[test]
+    fn every_terminal_route_names_the_terminal_emulator() {
+        let (typed, _) = kitty(kAXErrorSuccess, "❯ ");
+        assert_eq!(
+            typed.expect("an applied kitty write is an outcome").detail,
+            " via AXValue (terminal emulator, kitty commits it to the terminal as typed text)"
+        );
+        let slow = Insert {
+            delay_ms: 30,
+            ..insert("x", None, true)
+        };
+        assert_eq!(
+            slow.keystroke_detail("foreground keystrokes"),
+            " via foreground keystrokes (terminal emulator, 30ms delay)"
+        );
+        assert_eq!(
+            insert("x", None, false).keystroke_detail("foreground keystrokes"),
+            " via foreground keystrokes (0ms delay)"
         );
     }
 
