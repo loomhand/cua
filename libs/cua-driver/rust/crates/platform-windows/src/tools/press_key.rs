@@ -36,6 +36,32 @@ fn xaml_background_unavailable(hwnd: u64, keys: &str, cause: &str) -> ToolResult
     )
 }
 
+fn xaml_accelerator_unverified(
+    pid: u32,
+    hwnd: u64,
+    keys: &str,
+    cause: &str,
+    cause_code: Option<&str>,
+) -> ToolResult {
+    let mut structured = json!({
+        "pid": pid,
+        "window_id": hwnd,
+        "code": "background_unavailable",
+        "reason": "earlier_call_failed",
+        "effect": "unverifiable",
+        "verified": false,
+    });
+    if let Some(cause_code) = cause_code {
+        structured["cause_code"] = json!(cause_code);
+    }
+    ToolResult::error(format!(
+        "press_key: {keys} on hwnd {hwnd}: {cause}, and an Invoke or Toggle may already have \
+         reached the target. No key messages were sent. The effect is unknown; inspect the \
+         target state before another action."
+    ))
+    .with_structured(structured)
+}
+
 /// Explicit UIPI refusal when a background XAML accelerator cannot walk or
 /// reach a higher-integrity target. Unlike [`xaml_background_unavailable`],
 /// this omits the `foreground` escalation because UIPI blocks `SendInput` too.
@@ -219,7 +245,7 @@ impl super::backend::Native {
             let accelerator_combo = accelerator_keys.join("+");
             let key_display_for_result = accelerator_combo.clone();
             // `try_invoke_accelerator_in_window` bounds the cross-process
-            // subtree walk, so a hung provider ends in the refusal below
+            // subtree walk, so a hung provider ends in a reply below
             // instead of blocking the daemon.
             let result = spawn_blocking({
                 let admitted = admitted.clone();
@@ -233,11 +259,11 @@ impl super::backend::Native {
             })
             .await;
             return match result {
-                Ok(Ok((true, _))) => ToolResult::text(format!(
+                Ok(Ok(Ok((true, _)))) => ToolResult::text(format!(
                     "✅ Pressed {key_display_for_result} on pid {pid} via UIA \
                      InvokePattern/TogglePattern (XAML / UWP target)."
                 )),
-                Ok(Ok((false, scanned))) => xaml_background_unavailable(
+                Ok(Ok(Ok((false, scanned)))) => xaml_background_unavailable(
                     hwnd,
                     &key_display_for_result,
                     &format!(
@@ -246,7 +272,16 @@ impl super::backend::Native {
                          action may sit behind a closed menu"
                     ),
                 ),
-                Ok(Err(e)) => {
+                Ok(Ok(Err(e))) if e.is::<crate::uia::windows_enum::AcceleratorUnconfirmed>() => {
+                    xaml_accelerator_unverified(
+                        pid,
+                        hwnd,
+                        &key_display_for_result,
+                        &e.to_string(),
+                        None,
+                    )
+                }
+                Ok(Ok(Err(e))) => {
                     let message = e.to_string();
                     if message.starts_with(crate::input::UIA_UIPI_BLOCKED) {
                         xaml_uipi_blocked(hwnd, message)
@@ -258,6 +293,21 @@ impl super::backend::Native {
                         )
                     }
                 }
+                Ok(Err(crate::uia::windows_enum::UiaDeadlineError::Timeout)) => {
+                    xaml_accelerator_unverified(
+                        pid,
+                        hwnd,
+                        &key_display_for_result,
+                        "the UI Automation accelerator scan did not finish within 4 s; a UIA \
+                         provider in the target app is likely unresponsive",
+                        Some("app_unresponsive"),
+                    )
+                }
+                Ok(Err(_)) => super::impl_::app_unresponsive_refusal(format!(
+                    "press_key: the UI Automation accelerator scan for {key_display_for_result} on \
+                     hwnd {hwnd} could not start because an earlier UI Automation call has not \
+                     returned, so no input was sent. Retry once the app responds."
+                )),
                 Err(e) => ToolResult::error(format!("Task error: {e}")),
             };
         }
@@ -535,6 +585,26 @@ mod tests {
             is_chromium,
             parent
         ));
+    }
+
+    #[test]
+    fn xaml_accelerator_that_may_have_acted_is_an_unknown_effect_not_a_retryable_refusal() {
+        for cause_code in [Some("app_unresponsive"), None] {
+            let result = super::xaml_accelerator_unverified(4, 5, "ctrl+b", "cause", cause_code);
+            assert_eq!(result.is_error, Some(true));
+            let structured = result.structured_content.as_ref().unwrap();
+            assert_eq!(structured["code"], "background_unavailable");
+            assert_eq!(structured["reason"], "earlier_call_failed");
+            assert_eq!(structured["effect"], "unverifiable");
+            assert_eq!(
+                structured.get("cause_code").and_then(|code| code.as_str()),
+                cause_code
+            );
+            assert_eq!(structured["pid"], 4);
+            assert_eq!(structured["window_id"], 5);
+            assert!(structured.get("escalation").is_none());
+            assert!(!format!("{result:?}").contains("delivery_mode"));
+        }
     }
 
     #[test]
