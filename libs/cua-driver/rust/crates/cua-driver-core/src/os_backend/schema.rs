@@ -207,7 +207,9 @@ impl Operation {
                     address, then the cell receives one entry and Return. Empty clears it. Tabs and returns are \
                     refused. Check cell_value. On the Name Box itself, the value navigates to a cell.\n\nFor a \
                     Finder file name cell pass the full name including extension. Renaming uses scripting and disk \
-                    readback and may prompt for Automation consent. With --no-automation-prompts missing consent \
+                    readback. A Finder never asked for Automation consent is refused with file_name_needs_rename \
+                    (cause automation_consent_pending) on every call until consent is granted, while macOS may \
+                    ask the user. With --no-automation-prompts missing consent \
                     returns automation_consent_required. Get Info's Name field returns file_name_needs_rename.",
             },
             Window => match platform {
