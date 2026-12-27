@@ -14,7 +14,7 @@
 use std::fs::File;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle, RawHandle};
 use std::time::{Duration, Instant};
 
 use windows::core::{HRESULT, PCWSTR};
@@ -23,7 +23,7 @@ use windows::Win32::Foundation::{
     WAIT_TIMEOUT, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVERLAPPED};
-use windows::Win32::System::Pipes::{WaitNamedPipeW, NMPWAIT_NOWAIT};
+use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW, NMPWAIT_NOWAIT};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -43,6 +43,30 @@ pub(crate) fn wait_named_pipe(path: &str) -> std::io::Result<()> {
     }
 }
 
+/// Refuse a named pipe whose server runs as another Windows account. A pipe
+/// name is machine-wide, so another local user can serve it first.
+pub(super) fn ensure_pipe_server_is_current_user(pipe: RawHandle) -> std::io::Result<()> {
+    let mut server_pid = 0_u32;
+    // SAFETY: the caller keeps `pipe` open and `server_pid` is valid for writes.
+    unsafe { GetNamedPipeServerProcessId(HANDLE(pipe), &mut server_pid) }.map_err(|error| {
+        std::io::Error::other(format!("read the named pipe server's process id: {error}"))
+    })?;
+    let user_sid = |pid| {
+        super::lanes::process_user_sid(pid).map_err(|error| {
+            std::io::Error::other(format!("read the named pipe server's account: {error}"))
+        })
+    };
+    if user_sid(Some(server_pid))? != user_sid(None)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "named pipe server process {server_pid} does not run as this Windows account; refusing to use it"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// One client end of a byte-mode named pipe.
 #[derive(Debug)]
 pub(super) struct PipeStream {
@@ -59,6 +83,10 @@ impl PipeStream {
             .custom_flags(FILE_FLAG_OVERLAPPED.0)
             .open(path)?;
         Ok(Self { file })
+    }
+
+    pub(super) fn raw_handle(&self) -> RawHandle {
+        self.file.as_raw_handle()
     }
 
     /// Start one overlapped operation with `start` and wait at most `timeout`
@@ -385,6 +413,33 @@ mod tests {
         .await
         .unwrap();
         served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_pipe_this_account_serves_passes_the_server_user_check() {
+        let name = pipe_name("owner");
+        let _server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&name)
+            .unwrap();
+        let client = PipeStream::connect(&name).unwrap();
+        super::ensure_pipe_server_is_current_user(client.raw_handle())
+            .expect("this account serves the pipe");
+    }
+
+    #[test]
+    fn a_handle_that_is_not_a_pipe_fails_the_server_user_check() {
+        use std::os::windows::io::AsRawHandle as _;
+
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        let error = super::ensure_pipe_server_is_current_user(file.as_raw_handle())
+            .expect_err("a file has no pipe server");
+        assert!(
+            error
+                .to_string()
+                .starts_with("read the named pipe server's process id:"),
+            "{error}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
