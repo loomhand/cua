@@ -10,7 +10,7 @@ pub(crate) use startup::BackgroundLaunch;
 
 use super::X;
 use anyhow::Result;
-use cua_driver_core::desktop_state::{desktop, Event, Window};
+use cua_driver_core::desktop_state::{desktop, Bounds, Event, Window};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use x11rb::connection::Connection;
@@ -41,9 +41,14 @@ struct Client {
     window: Window,
     damage: Option<u32>,
     modal: bool,
+    bounds: Option<Bounds>,
 }
 
 impl Client {
+    fn moved(&mut self, bounds: Option<Bounds>) -> bool {
+        std::mem::replace(&mut self.bounds, bounds) != bounds || bounds.is_none()
+    }
+
     fn modal_changed(&mut self, modal: bool) -> Option<Event> {
         // Activation can rewrite _NET_WM_STATE just to add FOCUSED.
         let was_modal = std::mem::replace(&mut self.modal, modal);
@@ -152,13 +157,14 @@ impl Source {
             let window = self.window(id);
             // Seed the subscription from the initial list. Only later additions
             // are newly opened dialogs.
-            let modal = self.is_modal(id);
+            let (modal, bounds) = (self.is_modal(id), self.bounds(id));
             self.clients.insert(
                 id,
                 Client {
                     window,
                     damage,
                     modal,
+                    bounds,
                 },
             );
             desktop().publish(if modal && !initial {
@@ -175,6 +181,19 @@ impl Source {
         self.x
             .window_property(id, self.wm_state, 64)
             .contains(&self.modal)
+    }
+
+    fn bounds(&self, id: u32) -> Option<Bounds> {
+        let conn = &self.x.conn;
+        let size = conn.get_geometry(id).ok()?;
+        let origin = conn.translate_coordinates(id, self.x.root, 0, 0).ok()?;
+        let (size, origin) = (size.reply().ok()?, origin.reply().ok()?);
+        Some((
+            origin.dst_x.into(),
+            origin.dst_y.into(),
+            size.width.into(),
+            size.height.into(),
+        ))
     }
 
     fn is_tiny_or_offscreen_helper(&self, id: u32) -> bool {
@@ -274,7 +293,14 @@ impl Source {
                     Event::Open(self.window(e.window))
                 }
                 XEvent::UnmapNotify(e) => Event::Close(self.window(e.window)),
-                XEvent::ConfigureNotify(e) => Event::Configure(self.window(e.window)),
+                XEvent::ConfigureNotify(e) => {
+                    let bounds = self.bounds(e.window);
+                    let client = self.clients.get_mut(&e.window);
+                    if client.is_some_and(|client| !client.moved(bounds)) {
+                        continue;
+                    }
+                    Event::Configure(self.window(e.window))
+                }
                 XEvent::DamageNotify(e) => {
                     self.x
                         .conn
@@ -308,12 +334,34 @@ mod tests {
             window,
             damage: None,
             modal: true,
+            bounds: None,
         };
         assert!(client.modal_changed(true).is_none());
         assert!(client.modal_changed(false).is_none());
         assert!(client.modal_changed(false).is_none());
         assert_eq!(client.modal_changed(true), Some(Event::Modal(window)));
         assert!(client.modal_changed(true).is_none());
+    }
+
+    #[test]
+    fn a_configure_that_repeats_the_bounds_is_no_move() {
+        let mut client = Client {
+            window: Window { id: 17, pid: 42 },
+            damage: None,
+            modal: false,
+            bounds: Some((40, 60, 320, 380)),
+        };
+        for (bounds, moved) in [
+            (Some((40, 60, 320, 380)), false),
+            (Some((41, 60, 320, 380)), true),
+            (Some((41, 60, 320, 380)), false),
+            (Some((41, 60, 321, 380)), true),
+            (None, true),
+            (None, true),
+            (Some((41, 60, 321, 380)), true),
+        ] {
+            assert_eq!(client.moved(bounds), moved, "{bounds:?}");
+        }
     }
 
     #[test]
