@@ -47,6 +47,7 @@ pub use mpx_keyboard::{
     send_virtual_keyboard_text_paced, KeyboardDeliveryReport,
 };
 
+use crate::os::refuse::after_press;
 use crate::x11_mpx_pool::{
     self, PairPreference, ParkedSlave, SlavePool, XiDevice, UINPUT_POINTER_SUFFIX,
 };
@@ -2659,10 +2660,12 @@ pub fn send_virtual_pointer_click(
             (click.x, click.y),
         );
         let (press_ms, gap_ms) = click_cadence();
+        let mut pressed = false;
         let train = (|| -> Result<_> {
             let mut release = None;
             for i in 0..count {
                 emit_button(req, device, click.button, true)?;
+                pressed = true;
                 // A real press and release are separate evdev frames; give
                 // the toolkit a press it can see before the release lands.
                 req.pause(Duration::from_millis(press_ms));
@@ -2681,7 +2684,7 @@ pub fn send_virtual_pointer_click(
         // sets bit 8 of the core modifier state (Orca's modifier), so every
         // later virtual-keyboard chord would open Orca's preferences.
         release_button_best_effort(device, click.button);
-        wait_for_pointer_effect(req, train?);
+        wait_for_pointer_effect(req, after_press(pressed, train)?);
         let mut effect = before.finish(display);
         effect.retargeted_to = retargeted_to;
         let target_pid = if effect.popups.is_empty() {
@@ -3492,15 +3495,30 @@ pub fn send_click_with_modifiers(
     modifiers: &[&str],
 ) -> Result<()> {
     let (conn, _) = connect_x11_for_input(req)?;
+    let mut posted = Posted::new(req, &conn);
+    let sent = post_clicks(&mut posted, xid, (x, y), count, button, modifiers);
+    after_press(posted.held, sent)?;
+    posted.confirmed();
+    Ok(())
+}
+
+fn post_clicks(
+    posted: &mut Posted<'_>,
+    xid: u64,
+    (x, y): (i32, i32),
+    count: usize,
+    button: u8,
+    modifiers: &[&str],
+) -> Result<()> {
+    let (req, conn) = (posted.req, posted.conn);
     let root = conn.setup().roots[0].root;
     let modifier_state = modifiers_to_state(modifiers);
-    let mut posted = Posted::new(req, &conn);
 
     for click in 0..count {
         if click > 0 {
             req.pause(multi_click_gap());
         }
-        let target = resolve_click_event_target(&conn, xid, x, y)?;
+        let target = resolve_click_event_target(conn, xid, x, y)?;
         let press = target.button(root, button, modifier_state, true);
         let release = target.button(root, button, modifier_state, false);
         let window = target.window;
@@ -3522,7 +3540,6 @@ pub fn send_click_with_modifiers(
             released.check()?;
         }
     }
-    posted.confirmed();
     Ok(())
 }
 pub(crate) fn button_target(
@@ -4243,13 +4260,15 @@ pub fn send_click_xtest_desktop_with_modifiers(
     modifiers: &[&str],
 ) -> Result<()> {
     use x11rb::protocol::xtest::ConnectionExt as _;
-    xtest_gesture(req, modifiers, (x, y), |delivered, root| {
+    let mut pressed = false;
+    let sent = xtest_gesture(req, modifiers, (x, y), |delivered, root| {
         let conn = delivered.conn;
         let count = count.max(1);
         for click_index in 0..count {
             let press = delivered.press(BUTTON_PRESS_EVENT, button, || {
                 conn.xtest_fake_input(BUTTON_PRESS_EVENT, button, 0, root, x as i16, y as i16, 0)
             })?;
+            pressed = true;
             // Confirm the press before queueing the corresponding release.
             press.check()?;
             hold_unverified_tap(req, click_gap());
@@ -4262,7 +4281,8 @@ pub fn send_click_xtest_desktop_with_modifiers(
             }
         }
         Ok(())
-    })
+    });
+    after_press(pressed, sent)
 }
 
 /// Move the real X11 pointer to a screen-absolute desktop coordinate.

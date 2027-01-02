@@ -276,7 +276,11 @@ pub(crate) fn multi_invoke(
                 inv.Invoke()
             });
             if let Err(e) = r {
-                res = Err(anyhow::anyhow!("UIA Invoke #{i}: {e}"));
+                let detail = format!("UIA Invoke #{i}: {e}");
+                res = Err(match i {
+                    0 => anyhow::anyhow!(detail),
+                    _ => cua_driver_core::os::Refusal::uncertain(detail).into(),
+                });
                 break;
             }
             if i + 1 < n {

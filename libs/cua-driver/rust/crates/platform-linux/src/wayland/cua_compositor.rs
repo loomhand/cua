@@ -12,6 +12,7 @@ use super::keyboard_route::{Keyboard, KeyboardVia};
 use super::pointer::{evdev_pointer_button, MAX_DRAG_STEPS};
 use super::windows::app_id_for_window;
 use crate::input::Request;
+use crate::os::refuse::after_press;
 use crate::routes::Outcome;
 use crate::x11::WindowInfo;
 use anyhow::Context as _;
@@ -622,7 +623,8 @@ pub fn inject_click(
 ) -> anyhow::Result<()> {
     let app = inject_app(target_pid)?;
     let btn = evdev_pointer_button(button);
-    InjectSocket::open(req)?.gesture(|socket| {
+    let mut pressed = false;
+    let sent = InjectSocket::open(req)?.gesture(|socket| {
         let point = format!("m {app} 0 {x:.1} {y:.1}");
         for i in 0..count.max(1) {
             // Give the compositor a frame boundary between clicks.
@@ -630,11 +632,14 @@ pub fn inject_click(
                 socket.send(&point)?;
             }
             socket.send(&point)?;
-            socket.press(&format!("b {app} 0 {btn} 1"), format!("b {app} 0 {btn} 0"))?;
+            let down = socket.press(&format!("b {app} 0 {btn} 1"), format!("b {app} 0 {btn} 0"));
+            pressed |= !socket.held.is_empty();
+            down?;
             socket.release()?;
         }
         Ok(())
-    })
+    });
+    after_press(pressed, sent)
 }
 
 /// A single pointer drag for `inject_parallel_drags`: window-local waypoints,

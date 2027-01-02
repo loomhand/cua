@@ -8,6 +8,7 @@
 use super::machine::{initialized, isolated, unpoisoned, DesktopSnapshot, State};
 use super::{desktop, DesktopMode, DesktopState, Dispatch, Event, Window};
 use crate::lanes::DesktopLease;
+use crate::os::Refusal;
 use anyhow::{bail, ensure, Result};
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -631,7 +632,7 @@ impl Dispatch {
             return Ok(());
         }
         tracing::warn!(index, alive, front, ?seen, target, prior, %error, "aborting the rest of a click burst");
-        Err(error)
+        Err(Refusal::uncertain(error.to_string()).into())
     }
 }
 
@@ -1093,6 +1094,7 @@ impl DesktopState {
 mod tests {
     use super::*;
     use crate::desktop_state::spawn_blocking;
+    use crate::os::Effect;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const TARGET: Window = Window { id: 4, pid: 10 };
@@ -2167,6 +2169,24 @@ mod tests {
             Some(FocusCleanupError::Pending)
         ));
         assert_eq!(hub.lock().loan.as_ref().unwrap().releases, 1);
+    }
+
+    #[tokio::test]
+    async fn only_an_interruption_after_the_first_press_has_an_unknown_effect() {
+        DesktopMode::Foreground
+            .scope(request(async {
+                let dispatch = Dispatch::current();
+                dispatch.interrupt("request ended");
+                for (index, effect) in [(0, Effect::Failed), (1, Effect::Uncertain)] {
+                    let live = || (true, TARGET.id);
+                    let stopped = dispatch.admit_press(index, TARGET.id, PRIOR.id, live);
+                    let refusal = Refusal::from(stopped.unwrap_err());
+                    assert_eq!(refusal.fault().unwrap().effect, effect, "press {index}");
+                    assert!(refusal.to_string().contains("input interrupted"));
+                }
+            }))
+            .await
+            .unwrap();
     }
 
     #[test]

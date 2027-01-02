@@ -28,6 +28,7 @@ use super::libei_input::{
 };
 use super::PORTAL_INPUT_ENABLED;
 use crate::input::Request;
+use crate::os::refuse::after_press;
 use crate::routes::{CursorReadoutRoute, DesktopDrag, DesktopPointerRoute, Outcome};
 use cua_driver_core::action_record::ActionTransport;
 use cua_driver_core::drag_path::DragPath;
@@ -540,16 +541,16 @@ fn gated_events<S>(
 ) -> anyhow::Result<()> {
     let count = count.max(1);
     for i in 0..count {
-        if i > 0 {
-            between(sess)?;
-        }
-        if let Err(refusal) = recheck(sess) {
+        let ready = if i > 0 { between(sess) } else { Ok(()) };
+        let sent = ready
+            .and_then(|()| recheck(sess))
+            .and_then(|()| deliver(sess, i));
+        if let Err(refusal) = sent {
             if i == 0 {
                 return Err(refusal);
             }
             anyhow::bail!("{gesture} stopped after {i} of {count} {events}: {refusal}");
         }
-        deliver(sess, i)?;
     }
     Ok(())
 }
@@ -661,13 +662,13 @@ fn click_vptr(
         |sess, _| {
             sess.press(req, btn)?;
             req.pause(std::time::Duration::from_millis(20));
-            sess.release(btn)
+            after_press(true, sess.release(btn))
         },
     )?;
     // Keep the synthetic-cursor registry in sync with the warp we just
     // performed so a subsequent pointer metadata read reflects reality.
     record_synth_cursor(sess.origin_x + px as i32, sess.origin_y + py as i32);
-    sess.finish()
+    after_press(true, sess.finish())
 }
 
 /// Synthesize a vertical or horizontal scroll on the activated toplevel. Each
@@ -1170,6 +1171,23 @@ pub(super) mod tests {
             "click stopped after 1 of 2 presses: foreground_unavailable: layout changed"
         );
         assert_eq!(crate::input::foreground::error_code(&stopped), None);
+
+        let stopped = gated_events(
+            &mut (),
+            2,
+            ("click", "presses"),
+            |_| Ok(()),
+            |_| Ok(()),
+            |_, i| {
+                anyhow::ensure!(i == 0, "foreground_unavailable: the pointer is gone");
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            stopped.to_string(),
+            "click stopped after 1 of 2 presses: foreground_unavailable: the pointer is gone"
+        );
 
         // A refusal before the first event still means no effect.
         let mut delivered = 0;

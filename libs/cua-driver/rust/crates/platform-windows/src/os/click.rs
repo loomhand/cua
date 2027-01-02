@@ -563,10 +563,14 @@ impl Aim {
         let left = count >= 2 && action.button == "left";
         if let Some(element) = self.target.element().filter(|_| left).cloned() {
             let invoked = spawn_blocking(move || multi_invoke(&element, hwnd, count));
-            if let Some(Ok(())) = invoked.await.ok().flatten() {
-                let route = ActionTransport::WindowsTargetedInjection;
-                let done = DeliveryOutcome::sent(route, ActualDelivery::Unknown);
-                return Some(Ok(done.by("UIA Invoke")));
+            match invoked.await.ok().flatten() {
+                Some(Ok(())) => {
+                    let route = ActionTransport::WindowsTargetedInjection;
+                    let done = DeliveryOutcome::sent(route, ActualDelivery::Unknown);
+                    return Some(Ok(done.by("UIA Invoke")));
+                }
+                Some(Err(error)) if error.is::<Refusal>() => return Some(Err(error.into())),
+                _ => {}
             }
         }
         Some(Err(delivery::dropped(hwnd, Event::Click)))
