@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use cua_driver_core::os::{self, RefusalCode};
 use cua_driver_core::single_flight::{run_within, Claim, Refusal, SingleFlight, Unanswered};
 
 use anyhow::{bail, Context};
@@ -715,12 +716,22 @@ pub fn try_invoke_accelerator_in_window(hwnd: isize, combo: &str) -> anyhow::Res
         "keyboard message delivery",
         move |cancelled| try_invoke_accelerator_in_window_unbounded(hwnd, &combo, &cancelled),
     )
-    .unwrap_or_else(|_| {
-        Err(anyhow::anyhow!(
-            "UIA accelerator scan exceeded {}ms; a UIA provider in the target app is likely unresponsive",
+    .unwrap_or_else(|error| Err(accelerator_unanswered(error).into()))
+}
+
+fn accelerator_unanswered(error: UiaDeadlineError) -> os::Refusal {
+    match error {
+        UiaDeadlineError::Timeout => os::Refusal::uncertain(format!(
+            "the UIA accelerator scan did not finish within {} ms; a UIA provider in the target app \
+             is likely unresponsive",
             SUBTREE_OP_TIMEOUT.as_millis()
         ))
-    })
+        .reason("earlier_call_failed"),
+        UiaDeadlineError::Busy | UiaDeadlineError::Unavailable => os::Refusal::new(
+            RefusalCode::AppUnresponsive,
+            "the UIA accelerator scan could not start because an earlier UIA call has not returned",
+        ),
+    }
 }
 
 fn try_invoke_accelerator_in_window_unbounded(
@@ -814,9 +825,11 @@ fn try_invoke_accelerator_in_window_unbounded(
                     ));
                 }
                 Err(e) => {
-                    matched_failure = Some(format!(
+                    return Err(os::Refusal::uncertain(format!(
                         "matched AcceleratorKey `{accelerator}`, but Invoke / Toggle failed: {e}"
-                    ));
+                    ))
+                    .reason("earlier_call_failed")
+                    .into());
                 }
             }
         }
@@ -1318,6 +1331,25 @@ mod tests {
             ),
         ] {
             assert_eq!(PointInvokeOutcome::from_worker(Err(error)), expected);
+        }
+    }
+
+    #[test]
+    fn xaml_accelerator_that_may_have_acted_is_an_unknown_effect_not_a_retryable_refusal() {
+        let refused =
+            |error| crate::input::delivery::undelivered(accelerator_unanswered(error).into());
+        let timeout = refused(UiaDeadlineError::Timeout);
+        assert_eq!(timeout.code(), "operation_failed");
+        let fault = timeout.fault().unwrap();
+        assert_eq!(fault.effect, os::Effect::Uncertain);
+        assert_eq!(fault.reason, Some("earlier_call_failed"));
+        assert!(fault.escalation.is_none());
+        for error in [UiaDeadlineError::Busy, UiaDeadlineError::Unavailable] {
+            let refusal = refused(error);
+            assert_eq!(refusal.code(), "app_unresponsive");
+            let fault = refusal.fault().unwrap();
+            assert_eq!(fault.effect, os::Effect::Refused);
+            assert!(fault.escalation.is_none());
         }
     }
 
