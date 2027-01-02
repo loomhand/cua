@@ -770,7 +770,7 @@ impl Mpx {
     }
 
     /// Reuse a parked uinput pointer when one is still live in pooling mode (or
-    /// plug a fresh one in first on a server with no parked pointer), take a master
+    /// plug a fresh one in first when pooling has no parked pointer), take a master
     /// pair (from the pool unless [`REMOVE_MASTERS_ENV`] is `1`, else a fresh one),
     /// and attach the pointer when it is not already attached to that master.
     fn take_master_pair(
@@ -784,10 +784,11 @@ impl Mpx {
         let mode = self.mode;
         let base = self.master_pointer_name(cursor_id);
         let live_attachments = self.pooled_pointer_master_ids(display);
-        let (pair, pointer, reused_slave) = if !live_attachments.is_empty() {
-            // A live parked uinput pointer already proves this X server hotplugs
-            // uinput devices. Prefer a claimable master pair it is already attached
-            // to so reuse emits no XIChangeHierarchy request at all.
+        let pair_first = mode.removes_on_release() || !live_attachments.is_empty();
+        let (pair, pointer, reused_slave) = if pair_first {
+            // A live parked uinput pointer proves that this X server hotplugs; its
+            // own master pair is preferred, so reuse changes no hierarchy. With none
+            // parked, the pair comes before the plug: Chrome 158 can crash otherwise.
             let pair = MasterEvents::Core.take(
                 mode,
                 display,
