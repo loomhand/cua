@@ -1,0 +1,60 @@
+# loomhand fork: temporary, shows which app a background click reaches when two programs share a process name.
+name: "Fork: Process name cell"
+
+on:
+  push:
+    branches: ["ci/sync-v0.92.2-name2"]
+
+permissions:
+  contents: read
+
+env:
+  CUA_DRIVER_RS_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY: "0"
+  DO_NOT_TRACK: "1"
+  CARGO_NET_RETRY: "10"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  namefall:
+    name: namefall (${{ matrix.arm }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: base
+            ref: "1611825cdaceaa3509ae03c2141e9b7ac0248444"
+          - arm: fix
+            ref: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+          path: src
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang pkg-config libdbus-1-dev libei-dev libxkbcommon-dev libx11-dev libxi-dev libxtst-dev libxext-dev libwayland-dev \
+            xvfb xauth x11-utils openbox dbus-x11 at-spi2-core python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0 python3-xlib
+      - name: Build the driver
+        working-directory: src/libs/cua-driver/rust
+        run: |
+          git rev-parse HEAD
+          cargo build --locked -p cua-driver
+      - name: Process name cell
+        timeout-minutes: 15
+        run: |
+          xvfb-run -a --server-args="-screen 0 1280x1024x24 -noreset" dbus-run-session -- \
+            /usr/bin/python3 -I namefall-cell/run.py --arm "${{ matrix.arm }}" --driver "$PWD/src/libs/cua-driver/rust/target/debug/cua-driver"
