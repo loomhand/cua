@@ -37,6 +37,7 @@ const MENU_GUARD: Duration = Duration::from_millis(220);
 pub const MAPPING_GUARD: Duration = Duration::from_millis(900);
 /// How long a focus or stacking request may take to read back.
 pub const RESTORE_LIMIT: Duration = Duration::from_millis(100);
+const REFUSAL_LIMIT: Duration = Duration::from_millis(30);
 /// Fallback poll interval while waiting for an async launcher to map its
 /// window or move focus. The desktop event stream wakes the wait earlier.
 const ASYNC_WAIT_POLL: Duration = Duration::from_millis(25);
@@ -166,8 +167,8 @@ pub fn restore<S: SavedFocus>(
 
     let owner = focused.and_then(|w| native.owner(w));
     let record_only = saved.record_only(native);
-    let target_in_front = focused.is_some_and(|w| owed == Owed::Front(w));
-    if !record_only && !target_in_front && user_switched(saved, native, owner, owed) {
+    let target_in_front = |now: Option<u64>| now.is_some_and(|w| owed == Owed::Front(w));
+    if !record_only && !target_in_front(focused) && user_switched(saved, native, owner, owed) {
         report.user_selection = true;
         return report;
     }
@@ -214,7 +215,14 @@ pub fn restore<S: SavedFocus>(
         report.user_selection = true;
         return report;
     }
-    if saved.reassert(native, record_only) {
+    let mut asked = saved.reassert(native, record_only);
+    if asked && record_only {
+        let taken = || saved.input_moved(native) && target_in_front(native.focused());
+        if desktop().confirm(Instant::now() + REFUSAL_LIMIT, taken) {
+            asked = saved.reassert(native, false);
+        }
+    }
+    if asked {
         let verified = || saved.changes(native, true).is_empty();
         let end = Instant::now() + RESTORE_LIMIT;
         report.restored = if focus_changed {
@@ -561,6 +569,7 @@ mod tests {
         captured: Instant,
         obeys: bool,
         record_only: bool,
+        bounces_to: u64,
         asked: RefCell<Vec<bool>>,
     }
 
@@ -571,6 +580,7 @@ mod tests {
             captured: Instant::now(),
             obeys: true,
             record_only: false,
+            bounces_to: 1,
             asked: RefCell::default(),
         }
     }
@@ -608,7 +618,8 @@ mod tests {
         fn reassert(&self, native: &Desk, record_only: bool) -> bool {
             self.asked.borrow_mut().push(record_only);
             if self.obeys {
-                native.focused.set(self.prior.id);
+                let bounced = [self.prior.id, self.bounces_to][usize::from(record_only)];
+                native.focused.set(bounced);
             }
             true
         }
@@ -652,6 +663,21 @@ mod tests {
             report.verify().unwrap_err().to_string(),
             "not_restored (focus 1->2)"
         );
+    }
+
+    #[test]
+    fn a_target_that_takes_the_focus_during_a_restore_is_asked_to_give_it_back() {
+        for (bounces_to, asked, outcome) in [
+            (1, vec![true], "restored"),
+            (2, vec![true, false], "restored"),
+            (9, vec![true], "not_restored"),
+        ] {
+            let (mut saved, desk) = (saved(3), desk(3, 2));
+            (saved.record_only, saved.bounces_to) = (true, bounces_to);
+            let report = restore(&saved, &desk, Some(7), Owed::Front(2), None, || true);
+            assert_eq!(report.outcome(), Some(outcome), "{bounces_to}");
+            assert_eq!(*saved.asked.borrow(), asked, "{bounces_to}");
+        }
     }
 
     #[test]
