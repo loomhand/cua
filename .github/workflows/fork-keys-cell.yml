@@ -3,7 +3,7 @@ name: "Fork: User keys cell"
 
 on:
   push:
-    branches: ["ci/sync-v0.92.2-keys6"]
+    branches: ["ci/sync-v0.92.2-keys6-smoke"]
 
 permissions:
   contents: read
@@ -114,7 +114,6 @@ jobs:
           KIND: ${{ matrix.kind }}
         run: |
           dbus-run-session -- /usr/bin/python3 -I keys-cell/front.py --out "$RUNNER_TEMP/keys" --minutes 46 --kind "$KIND" \
-            --driver "released=$PWD/drivers/driver-released/cua-driver" \
             --driver "final=$PWD/drivers/driver-final/cua-driver"
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() }}

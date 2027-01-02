@@ -12,9 +12,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run
 from run import ALL, GONE, RECEIPT, Desk, NotReached, Shared, Stop, Void, lines, until
 
-ARMS = ("released", "final")
+ARMS = ("final",)
 OPEN, JUDGED, CHAIN = ("final",), ("final",), 5
-CALLS, ROUNDS, FEW = 10, 3, ("released",)
+CALLS, ROUNDS, FEW = 3, 1, ()
 KEY_A, KEY_B, USER_KEYS = 30, 48, 20
 PHRASE = "The quick 42 foxes jump over it, now? "
 SHORT, LONG = (PHRASE * 6)[:20], (PHRASE * 6)[:200]
@@ -102,7 +102,7 @@ class Round(Desk):
             for what in SEEN:
                 if text.startswith(f"{what} is "):
                     now[what] = text.removeprefix(f"{what} is ")
-            shown = "GTK" in now.values()
+            shown = any(str(name).endswith("GTK") for name in now.values())
             if shown and since is None:
                 since = when
             if since is not None and (not shown or text == "end"):
@@ -259,7 +259,7 @@ class Round(Desk):
             self.end(self.open_session)
 
     def group(self, kind):
-        rounds = 2 if kind == "long text" else ROUNDS
+        rounds = ROUNDS
         for number in range(rounds):
             turn = number % len(ARMS)
             for arm in ARMS[turn:] + ARMS[:turn]:
@@ -278,7 +278,7 @@ def words(error):
 
 def planned(arm, kind):
     if kind.startswith("long text"):
-        return 2 if kind.endswith(f" {len(SHORT)}") else 2 * (1 + CALLS // 2)
+        return ROUNDS if kind.endswith(f" {len(SHORT)}") else ROUNDS * (1 + CALLS // 2)
     return CALLS * (1 if arm in FEW else ROUNDS)
 
 
