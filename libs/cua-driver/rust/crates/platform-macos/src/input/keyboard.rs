@@ -796,6 +796,7 @@ fn physical_key_for_char(ch: char) -> Option<(u16, bool)> {
 /// Post a keyboard event to `pid` via SLEventPostToPid or fall back to
 /// CGEvent::post_to_pid.
 pub(super) fn post_keyboard_event(pid: i32, event: &CGEvent) {
+    event.set_integer_value_field(58, super::mouse::gesture_time());
     #[cfg(test)]
     if pid_sink::active() {
         return pid_sink::record(pid, event);
@@ -1378,6 +1379,20 @@ mod tests {
         event::{CGEventType, EventField},
         event_source::CGEventSourceStateID,
     };
+
+    #[test]
+    fn a_key_posted_to_a_pid_carries_the_current_uptime() {
+        let _capture = pid_sink::Capture::start();
+        let event = key_event(0, true, CGEventFlags::CGEventFlagNull).unwrap();
+        let before = crate::input::mouse::gesture_time();
+        post_keyboard_event(1, &event);
+        let after = crate::input::mouse::gesture_time();
+        let time = event.get_integer_value_field(58);
+        assert!(
+            (before..=after).contains(&time),
+            "{time} not in {before}..={after}"
+        );
+    }
 
     #[test]
     fn interrupted_chords_release_only_the_modifiers_that_went_down() {

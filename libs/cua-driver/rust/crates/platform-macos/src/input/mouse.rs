@@ -650,8 +650,11 @@ fn post_stamped(route: PostRoute, pid: i32, event: &CGEvent, stamp: Option<Windo
         set(1, stamp.click_state);
         set(3, stamp.button);
         set(7, stamp.subtype);
-        set(58, stamp.gesture_time);
     }
+    set(
+        58,
+        stamp.map_or_else(gesture_time, |stamp| stamp.gesture_time),
+    );
     if !matches!(event.get_type(), CGEventType::ScrollWheel) {
         set(0, NEVER_RAISES);
     }
@@ -1835,6 +1838,22 @@ mod tests {
     }
 
     #[test]
+    fn a_wheel_notch_posted_to_a_pid_carries_the_current_uptime() {
+        for aim in [in_window(), Aim::desktop(AT.0, AT.1)] {
+            let capture = Capture::start(true);
+            let before = gesture_time();
+            scroll_wheel_at(1, aim, -120, 0, 2).unwrap();
+            let after = gesture_time();
+            let times: Vec<_> = capture.window_routing().iter().map(|f| f[3]).collect();
+            assert_eq!(times.len(), 3, "the move and two notches");
+            assert!(
+                times.iter().all(|time| (before..=after).contains(time)),
+                "{times:?} not in {before}..={after}"
+            );
+        }
+    }
+
+    #[test]
     fn background_middle_click_uses_public_fallback_once() {
         let capture = Capture::start(false);
         click(in_window(), PointerButton::Middle, PidClick::Background);
@@ -1851,12 +1870,19 @@ mod tests {
     #[test]
     fn window_less_middle_click_keeps_window_routing_unset() {
         let capture = Capture::start(true);
+        let before = gesture_time();
         click(
             Aim::desktop(100.0, 100.0),
             PointerButton::Middle,
             PidClick::Background,
         );
-        assert_eq!(capture.window_routing(), [[0; 4]; 3]);
+        let after = gesture_time();
+        let routing = capture.window_routing();
+        assert_eq!(routing.len(), 3);
+        for fields in routing {
+            assert_eq!(fields[..3], [0; 3]);
+            assert!((before..=after).contains(&fields[3]), "{fields:?}");
+        }
         assert_eq!(
             capture.posted(),
             [
