@@ -393,8 +393,12 @@ fn post_click_on(hwnd: HWND, x: i32, y: i32, count: usize, button: &str) -> Resu
     // categorically non-activatable until the complete burst has settled.
     let (_worker, prev_fg) = focus::behind(target_root)?;
     let _noact = NoActivateGuard::arm(hwnd);
-    let unavailable = |error: Error| anyhow!("target thread: {error}");
     for i in 0..count {
+        let failed = |error: anyhow::Error| match i {
+            0 => error,
+            _ => Refusal::uncertain(error.to_string()).into(),
+        };
+        let unavailable = |error: Error| failed(anyhow!("target thread: {error}"));
         let press_msg = posted_press_message(down_msg, double_msg, i, wants_double);
         let live = || unsafe {
             (
@@ -416,7 +420,7 @@ fn post_click_on(hwnd: HWND, x: i32, y: i32, count: usize, button: &str) -> Resu
         if let Some(suspended) = suspended {
             suspended.resume().map_err(unavailable)?;
         }
-        posted?;
+        posted.map_err(|error| failed(error.into()))?;
         if i + 1 < count {
             sleep(pacing::multi_click_gap());
         }

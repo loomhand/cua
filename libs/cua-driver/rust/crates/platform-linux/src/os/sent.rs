@@ -323,6 +323,7 @@ pub(crate) fn background_click(
         if input::is_uinput_unavailable(&error)
             || error.is::<input::TargetOccluded>()
             || error.is::<input::PointOutsideWindow>()
+            || error.is::<Refusal>()
         {
             return Err(error);
         }

@@ -102,6 +102,16 @@ fn foreground_refusal(text: &str) -> Refusal {
     }
 }
 
+pub(crate) fn after_press<T>(pressed: bool, sent: Result<T>) -> Result<T> {
+    sent.map_err(|error| {
+        if pressed {
+            input_refusal(error).effect(Effect::Uncertain).into()
+        } else {
+            error
+        }
+    })
+}
+
 /// What a bounded input worker returned.
 pub(crate) fn worked<T>(outcome: Result<Result<T>, tokio::task::JoinError>) -> Result<T, Refusal> {
     outcome.map_err(Refusal::task)?.map_err(input_refusal)
@@ -265,6 +275,29 @@ mod tests {
         let typed = crate::wayland::type_text_focused(Request::default(), "abc\u{8}");
         let said = input_refusal(typed.unwrap_err()).to_string();
         assert!(said.contains("U+0008"), "{said}");
+    }
+
+    #[test]
+    fn a_failure_after_a_press_went_out_has_an_unknown_effect() {
+        for (text, unpressed, code) in [
+            (
+                "input interrupted: request ended",
+                Effect::Failed,
+                "operation_failed",
+            ),
+            (
+                "foreground_timeout: the call ran out of time, so no further input was sent",
+                Effect::Uncertain,
+                "foreground_unavailable",
+            ),
+        ] {
+            for (pressed, effect) in [(false, unpressed), (true, Effect::Uncertain)] {
+                let sent = after_press::<()>(pressed, Err(Error::msg(text)));
+                let refusal = input_refusal(sent.unwrap_err());
+                assert_eq!(refusal.code(), code, "{text} {pressed}");
+                assert_eq!(refusal.fault().unwrap().effect, effect, "{text} {pressed}");
+            }
+        }
     }
 
     #[test]

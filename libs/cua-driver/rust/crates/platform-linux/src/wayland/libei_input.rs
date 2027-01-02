@@ -9,6 +9,7 @@ use super::logical_layout::first_output_centre;
 use super::pointer::{record_synth_cursor, wheel, PointerButton};
 use super::text_keys::{chord, key_to_evdev, Modifier};
 use crate::input::Request;
+use crate::os::refuse::after_press;
 use wayland_client::protocol::wl_pointer::Axis;
 use wayland_client::Connection;
 
@@ -55,12 +56,12 @@ pub(super) fn libei_click_point(
         if i > 0 {
             req.pause(std::time::Duration::from_millis(80));
         }
-        libei::Input::Click {
+        let click = libei::Input::Click {
             x: x as f64,
             y: y as f64,
             button: btn,
-        }
-        .send(req)?;
+        };
+        after_press(i > 0, click.send(req))?;
     }
     record_synth_cursor(x, y);
     Ok(())
