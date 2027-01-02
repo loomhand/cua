@@ -1,0 +1,53 @@
+# loomhand fork: temporary, runs the macOS desktop cells of the sync on a hosted runner.
+name: "Fork: macOS desktop cells"
+
+on:
+  push:
+    branches: ["ci/sync-v0.92.2-mac"]
+
+permissions:
+  contents: read
+
+env:
+  CUA_DRIVER_RS_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY: "0"
+  DO_NOT_TRACK: "1"
+  CARGO_NET_RETRY: "10"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  desktop:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the driver, and a control without the event times
+        run: |
+          git rev-parse HEAD
+          bash mac-cells/build.sh "$RUNNER_TEMP/bin" control
+      - name: Desktop cells
+        timeout-minutes: 15
+        run: /usr/bin/python3 -I mac-cells/run.py desktop --bin "$RUNNER_TEMP/bin" --work "$RUNNER_TEMP"
+
+  locked:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the driver
+        run: |
+          git rev-parse HEAD
+          bash mac-cells/build.sh "$RUNNER_TEMP/bin"
+      - name: Screen lock cell
+        timeout-minutes: 10
+        run: /usr/bin/python3 -I mac-cells/run.py locked --bin "$RUNNER_TEMP/bin" --work "$RUNNER_TEMP"
