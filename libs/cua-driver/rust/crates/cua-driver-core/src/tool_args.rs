@@ -121,6 +121,7 @@ pub fn hover_point(args: &Value) -> Result<(f64, f64), ToolResult> {
         "hold",
         "action",
         "debug_image_out",
+        "verify_hit",
         "coordinate_frame",
     ]
     .iter()

@@ -16,8 +16,8 @@ use crate::{
     ax::{
         bindings::{
             ancestry, copy_children, copy_element_attr, copy_string_attr,
-            element_at_screen_position, finite_screen_center, is_self_or_ancestor, AXError,
-            AXUIElementRef, Ax,
+            element_at_screen_position, finite_screen_center, is_self_or_ancestor, parent_element,
+            AXError, AXUIElementRef, Ax,
         },
         exact_target::{sheet_target, Host, SheetTarget},
         snapshot::{ClickTarget, RetainedElement},
@@ -50,7 +50,7 @@ use cua_driver_core::{
     desktop_state::{desktop, Dispatch},
     element_token::STALE_TOKEN_ERROR,
     interactive_input::PointerButton,
-    os::{notes, DeliveryOutcome, Refusal, RefusalCode},
+    os::{notes, DeliveryOutcome, ElementHit, Refusal, RefusalCode},
     security_prompt::PromptInput,
 };
 use cursor_overlay::{CursorRegistry, OverlayCommand, OVERLAY};
@@ -255,6 +255,7 @@ pub(super) struct ElementClick {
     pub(super) prompt: PromptInput,
     pub(super) modifiers: Vec<String>,
     pub(super) cursor_key: String,
+    pub(super) verify_hit: bool,
 }
 
 /// What the checks of an element click left to do.
@@ -317,7 +318,8 @@ impl ElementClick {
         crate::security_prompt::prove_press(self.prompt, pid, element)?;
         let drawer = self.admit_drawer()?;
         // A failed AXOpen never retries through a differently gated pointer.
-        let by_pointer = needs_pointer(&self.button, self.count, &target.actions);
+        let by_pointer =
+            self.verify_hit || needs_pointer(&self.button, self.count, &target.actions);
         if self.count == 2 && !by_pointer {
             self.action = "open".into();
         }
@@ -338,13 +340,14 @@ impl ElementClick {
             .and_then(crate::ax::bindings::finite_screen_center);
         validate_click_action(&self.action, Some(&target.actions))
             .map_err(|error| Refusal::new(RefusalCode::InvalidArguments, error.to_string()))?;
-        let route_link_to_pixel = should_route_link_click_to_pixel(
-            &self.action,
-            &self.button,
-            &target.identity.role,
-            &target.actions,
-            target.actions_confirmed,
-        );
+        let route_link_to_pixel = !self.verify_hit
+            && should_route_link_click_to_pixel(
+                &self.action,
+                &self.button,
+                &target.identity.role,
+                &target.actions,
+                target.actions_confirmed,
+            );
         // Activation is a side effect itself, and a link's pixel click skips the write-time sheet
         // check.
         let in_web_content = (foreground || route_link_to_pixel)
@@ -481,6 +484,24 @@ impl ElementClick {
         ensure_enabled(self.pid, self.element.as_ptr(), "click", foreground)
     }
 
+    fn admit_hit(&self, at @ (x, y): (f64, f64)) -> anyhow::Result<()> {
+        if !self.verify_hit {
+            return Ok(());
+        }
+        let hit = self
+            .element
+            .ax()
+            .zip(element_at_screen_position(self.pid, x, y))
+            .map_or(ElementHit::Unavailable, |(target, hit)| {
+                ElementHit::of(
+                    hit,
+                    |element| unsafe { parent_element(**element) },
+                    |element| Ok(element == target),
+                )
+            });
+        Ok(hit.admit(at)?)
+    }
+
     /// Click the element's centre by mouse events to its process. AppKit hit-tests the window-local
     /// stamp, so an unrouted post never reaches the control (CUA-3797).
     fn routed_click(
@@ -561,7 +582,9 @@ impl AdmittedClick {
     /// events to the app don't reach.
     pub(super) fn needs_real_input(&self) -> bool {
         let beyond_mouse = |drawer: &Drawer| self.by_pointer && !drawer.takes_mouse();
-        !self.click.modifiers.is_empty() || self.drawer.as_ref().is_some_and(beyond_mouse)
+        self.click.verify_hit
+            || !self.click.modifiers.is_empty()
+            || self.drawer.as_ref().is_some_and(beyond_mouse)
     }
 
     fn on_element(&self, sent: DeliveryOutcome) -> DeliveryOutcome {
@@ -648,7 +671,10 @@ impl AdmittedClick {
         } else {
             cover::refuse_outside_now((click.pid, click.wid), center)?;
         }
-        let reachable = || front.prove_reachable(center);
+        let reachable = || -> anyhow::Result<()> {
+            front.prove_reachable(center)?;
+            click.admit_hit(center)
+        };
         let sent = front.send(|| {
             if !self.needs_real_input() {
                 return click.routed_click(center, None);

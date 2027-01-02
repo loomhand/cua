@@ -679,6 +679,10 @@ pub(crate) fn normalize_delivery_mode_args(tool: &ToolDef, args: &mut Value) {
         return;
     };
 
+    if arguments.get("verify_hit") == Some(&Value::Bool(true)) {
+        arguments.insert("delivery_mode".into(), Value::String("foreground".into()));
+        return;
+    }
     let Some(supplied) = arguments.get("delivery_mode") else {
         if crate::desktop_state::DesktopMode::foreground() {
             arguments.insert("delivery_mode".into(), Value::String("foreground".into()));

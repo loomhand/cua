@@ -701,8 +701,22 @@ impl<B: Os> Input<B, Click> {
             modifiers: held_modifiers(&os.capabilities(), args, "modifier")?,
             action,
             debug_image_out: args.opt_str("debug_image_out"),
+            verify_hit: args.bool_or("verify_hit", false),
             recorded: None,
         };
+        if click.verify_hit
+            && (args["element_token"].is_null()
+                || !args["x"].is_null()
+                || !args["y"].is_null()
+                || click.action != "press"
+                || click.button != "left"
+                || click.hold.is_some()
+                || !click.modifiers.is_empty())
+        {
+            return Err(invalid(
+                "click.verify_hit needs an element_token, the default press action, the left button, and no hold, modifier or x, y.",
+            ));
+        }
         call.prompt = call.prompt.for_press(&click);
         if !desktop {
             os.admit_pid(pid, call.prompt)?;
@@ -741,6 +755,21 @@ fn modifier_names_reach_each_os_as_the_ones_all_its_routes_know() {
             assert!(held(&os, json!(["ctrl", unknown])).is_err(), "{unknown:?}");
         }
         assert_eq!(held(&os, json!(["fn"])).is_ok(), os.fn_key);
+    }
+}
+
+#[test]
+fn verify_hit_is_an_argument_of_a_macos_or_windows_click_only() {
+    use cua_driver_contract::Platform;
+    for (platform, known) in [
+        (Platform::Macos, true),
+        (Platform::Windows, true),
+        (Platform::Linux, false),
+    ] {
+        let click = Operation::Click.definition(platform);
+        let args = json!({"pid": 1, "element_token": "s00000001:1", "verify_hit": true});
+        let unknown = crate::wire::schema::unknown_argument(&click, &args);
+        assert_eq!(unknown.is_none(), known, "{platform:?} {unknown:?}");
     }
 }
 

@@ -146,6 +146,7 @@ impl FocusClick<'_> {
                 modifiers: Vec::new(),
                 action: if focus_only { "focus" } else { "press" }.into(),
                 debug_image_out: None,
+                verify_hit: false,
                 recorded: None,
                 hold: None,
             },
@@ -218,6 +219,7 @@ pub struct Click {
     pub action: String,
     /// Where to write an image of the clicked point, for diagnostics.
     pub debug_image_out: Option<String>,
+    pub verify_hit: bool,
     /// Set when the call's turn is being recorded. A backend that moves the
     /// aim while it prepares the target captures the final one here.
     pub recorded: Option<Arc<crate::recording::DispatchClick>>,

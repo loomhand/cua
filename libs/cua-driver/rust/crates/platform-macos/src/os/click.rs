@@ -450,6 +450,7 @@ impl Native {
             modifiers,
             action,
             debug_image_out,
+            verify_hit,
             ..
         } = &input.action;
         if element.is_none() {
@@ -478,6 +479,7 @@ impl Native {
                 modifiers: modifiers.clone(),
                 cursor_key: resolve_cursor_key(&input.call),
                 prompt: input.call.prompt,
+                verify_hit: *verify_hit,
             };
             let admitted = spawn_blocking(move || click.admit())
                 .await

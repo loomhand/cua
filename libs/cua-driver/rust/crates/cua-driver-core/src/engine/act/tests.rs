@@ -173,6 +173,14 @@ impl Acts {
             .ok_or_else(|| Refusal::failed("no pointer"))
     }
 
+    pub(crate) fn bring_forward(&self, target: &ActivateWindow) -> Activation {
+        self.say(format!("bring forward {}", target.window_id.unwrap()));
+        Activation {
+            landed: self.front_refused.is_none(),
+            ..Activation::default()
+        }
+    }
+
     fn attempt(&self) -> Result<Attempt, Refusal> {
         if self.a11y {
             return self
@@ -523,6 +531,7 @@ fn press() -> Click {
         modifiers: Vec::new(),
         action: "press".into(),
         debug_image_out: None,
+        verify_hit: false,
         recorded: None,
         hold: None,
     }
@@ -576,6 +585,49 @@ async fn the_foreground_is_left_alone_when_the_target_is_reached_without_it() {
     });
     accessible.click(input(press(), FRONT)).await.unwrap();
     assert_eq!(steps(&accessible), ["aim", "show", "a11y"]);
+}
+
+#[tokio::test]
+async fn a_verify_hit_click_first_brings_its_window_to_the_front() {
+    let click = || {
+        let mut press = press();
+        press.verify_hit = true;
+        NativeCommand::Click(input(press, FRONT))
+    };
+    let desk = os(Acts::default());
+    let sent = crate::engine::execute(&desk, None, click(), None, None).await;
+    assert!(sent.is_ok());
+    assert_eq!(steps(&desk)[..2], ["bring forward 9", "aim"]);
+
+    let behind = os(Acts {
+        front_refused: Some("another window"),
+        ..Acts::default()
+    });
+    let refused = crate::engine::execute(&behind, None, click(), None, None).await;
+    let refused = refused.err().unwrap().structured_content.unwrap();
+    assert_eq!(refused["code"], "foreground_unavailable");
+    assert_eq!(refused["effect"], "refused");
+    assert_eq!(steps(&behind), ["bring forward 9"]);
+}
+
+#[test]
+fn verify_hit_without_an_element_or_with_another_gesture_is_refused_before_any_input() {
+    let desk = os(Acts::default());
+    for args in [
+        json!({"pid": 1, "window_id": 2, "x": 10, "y": 10, "verify_hit": true}),
+        json!({"pid": 1, "window_id": 2, "verify_hit": true}),
+        json!({"pid": 1, "element_token": "s00000001:1", "button": "right", "verify_hit": true}),
+        json!({"pid": 1, "element_token": "s00000001:1", "hold": "down", "verify_hit": true}),
+    ] {
+        let refused = Input::click(&desk, &args, Call::parse(&args))
+            .err()
+            .unwrap();
+        let text = serde_json::to_string(&refused).unwrap();
+        assert!(text.contains("click.verify_hit needs"), "{args} {text}");
+        let refused = refused.structured_content.unwrap();
+        assert_eq!(refused["code"], "invalid_arguments", "{args}");
+    }
+    assert!(steps(&desk).is_empty());
 }
 
 #[tokio::test]

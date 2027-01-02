@@ -29,7 +29,10 @@ use cua_driver_core::{
     desktop_state::spawn_blocking,
     os::{notes, Aimed, Attempt, Click, DeliveryOutcome, Effect, Input, Refusal, RefusalCode},
 };
+use std::{thread::sleep, time::Duration};
 use windows::Win32::UI::Accessibility::UIA_ButtonControlTypeId;
+
+const HOVER_SETTLE: Duration = Duration::from_millis(150);
 
 pub(crate) struct Aim {
     target: Target,
@@ -199,7 +202,7 @@ impl Native {
         let action = &input.action;
         let background = input.call.delivery.is_background();
         aim.recheck()?;
-        if aim.live {
+        if aim.live || (action.verify_hit && !aim.is_msaa()) {
             // Use the live center for both the pulse and the post.
             aim.read_live_center(action).await?;
         }
@@ -249,7 +252,9 @@ impl Native {
             aim.target.refuse_covered(aim.at)?;
             ActionTransport::WindowsSendInput
         };
-        mouse::click(front, aim.at, Press::from(&input.action))?;
+        mouse::click(front, aim.at, Press::from(&input.action), || {
+            aim.admit_hit(&input.action)
+        })?;
         let sent = DeliveryOutcome::sent(transport, ActualDelivery::Foreground);
         Ok(sent.at(aim.at.0.into(), aim.at.1.into()))
     }
@@ -339,6 +344,16 @@ impl Aim {
         element.is_some_and(|element| element.kind == SnapshotKind::Msaa)
     }
 
+    fn admit_hit(&self, action: &Click) -> anyhow::Result<()> {
+        if !action.verify_hit {
+            return Ok(());
+        }
+        sleep(HOVER_SETTLE);
+        let element = self.target.element().expect("verify_hit names an element");
+        let hit = windows_enum::element_hit_bounded(self.target.pid, element, self.at);
+        Ok(hit.admit(self.at)?)
+    }
+
     fn recheck(&self) -> Result<(), Refusal> {
         match self.pixel {
             Some(pixel) => pixel.recheck(&self.target),
@@ -379,7 +394,7 @@ impl Aim {
     async fn read_live_center(&mut self, action: &Click) -> Result<(), Refusal> {
         let target = self.target.clone();
         let read = spawn_blocking(move || {
-            let element = target.element().expect("a live button is an element");
+            let element = target.element().expect("a live center is of an element");
             windows_enum::enabled_center_bounded(target.pid, target.hwnd, element)
         });
         let read = read.await.unwrap_or(Err(()));
