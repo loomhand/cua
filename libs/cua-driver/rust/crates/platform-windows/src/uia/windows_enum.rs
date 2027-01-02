@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use cua_driver_core::os::{self, RefusalCode};
+use cua_driver_core::os::{self, ElementHit, RefusalCode};
 use cua_driver_core::single_flight::{run_within, Claim, Refusal, SingleFlight, Unanswered};
 
 use anyhow::{bail, Context};
@@ -1066,6 +1066,47 @@ where
         },
     )
     .map_err(|_| ())
+}
+
+pub(crate) fn element_hit_bounded(
+    pid: u32,
+    target: &RetainedElement,
+    at: (i32, i32),
+) -> ElementHit {
+    read_element_bounded(
+        pid,
+        target,
+        "hit test",
+        ELEMENT_READ_TIMEOUT,
+        move |retained| {
+            // SAFETY: read_element_bounded owns a reference on this COM thread.
+            let element = std::mem::ManuallyDrop::new(unsafe {
+                IUIAutomationElement::from_raw(retained.as_ptr() as *mut _)
+            });
+            element_hit_at(&element, at)
+        },
+    )
+    .ok()
+    .flatten()
+    .unwrap_or(ElementHit::Unavailable)
+}
+
+fn element_hit_at(target: &IUIAutomationElement, (x, y): (i32, i32)) -> Option<ElementHit> {
+    let uia = get_uia()?;
+    unsafe {
+        let hit = uia
+            .ElementFromPoint(windows::Win32::Foundation::POINT { x, y })
+            .ok()?;
+        let walker = uia.ControlViewWalker().ok()?;
+        Some(ElementHit::of(
+            hit,
+            |element| Ok(walker.GetParentElement(element).ok()),
+            |element| {
+                uia.CompareElements(element, target)
+                    .map(|same| same.as_bool())
+            },
+        ))
+    }
 }
 
 /// Live `IsEnabled` and center; `None` where the read failed.

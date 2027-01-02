@@ -80,6 +80,23 @@ pub(crate) async fn execute<B: Os>(
     Ok(match action {
         N::Click(mut input) => {
             input.action.recorded = click;
+            if input.action.verify_hit {
+                let (pid, window_id) = (input.pid, input.window_id);
+                let front = ActivateWindow {
+                    pid,
+                    window_id,
+                    call: input.call.clone(),
+                };
+                if !activate::bring_to_front(os, front).await?.landed {
+                    return Err(Refusal::new(
+                        RefusalCode::ForegroundUnavailable,
+                        "the element's window did not come to the front",
+                    )
+                    .reason("not_in_front")
+                    .target(pid, window_id)
+                    .into());
+                }
+            }
             if let Some(hold) = input.action.hold {
                 let session = session
                     .ok_or_else(|| ToolResult::error("A pointer hold requires a session."))?;

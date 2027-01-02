@@ -626,6 +626,10 @@
       "minimum": 0,
       "type": "integer"
      },
+     "verify_hit": {
+      "description": "With element_token: bring the element's window to the front and leave it there, hit-test the element's centre, and left-click there only when the hit element is this element or inside it; otherwise refuse with hit_mismatch and send no click. Default false.",
+      "type": "boolean"
+     },
      "window_id": {
       "description": "HWND of the target window. Omit when element_token is supplied (the token carries it).",
       "type": "integer"

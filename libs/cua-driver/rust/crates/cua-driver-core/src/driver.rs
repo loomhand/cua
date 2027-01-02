@@ -822,10 +822,15 @@ impl<O: Os> Session<O> {
                 target.delivery,
                 self.id(),
             );
+            let verify_hit = match &command.body {
+                Body::Native(NativeCommand::Click(click)) => click.action.verify_hit,
+                _ => false,
+            };
             let lease = dispatch
                 .prepare(
                     target.window(),
                     target.delivery == Some(RequestedDelivery::Foreground),
+                    !verify_hit,
                 )
                 .await
                 .map_err(|e| protected_refusal("input_interrupted", &e.to_string()))?;

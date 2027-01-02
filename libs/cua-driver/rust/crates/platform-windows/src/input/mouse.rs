@@ -1145,7 +1145,12 @@ fn await_click_point_owned(front: &Fronted, at: (i32, i32)) -> Result<HWND> {
 
 /// A click in the window that is in front, through the system input queue,
 /// which Chromium and retained-mode frameworks such as WPF read (#1623).
-pub(crate) fn click(front: &Fronted, at: (i32, i32), press: Press<'_>) -> Result<()> {
+pub(crate) fn click(
+    front: &Fronted,
+    at: (i32, i32),
+    press: Press<'_>,
+    before_press: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let refused = |detail: String| foreground_refused(front.hwnd, detail);
     let mut clip = RECT::default();
     let clip = unsafe { GetClipCursor(&mut clip) }.ok().map(|()| clip);
@@ -1182,8 +1187,11 @@ pub(crate) fn click(front: &Fronted, at: (i32, i32), press: Press<'_>) -> Result
             return Err(misplaced().into());
         }
     }
-    let (decision, _) = probe_click_point(front, at);
-    if let Err(err) = click_hit_result(front, at, decision) {
+    let ready = before_press().and_then(|()| {
+        let (decision, _) = probe_click_point(front, at);
+        click_hit_result(front, at, decision)
+    });
+    if let Err(err) = ready {
         pointer.give_back(at, Duration::ZERO);
         return Err(err);
     }

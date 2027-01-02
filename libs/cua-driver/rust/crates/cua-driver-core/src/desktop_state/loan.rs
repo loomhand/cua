@@ -435,6 +435,7 @@ impl Dispatch {
         &self,
         target: Window,
         foreground: bool,
+        retain: bool,
     ) -> Result<Option<DesktopLease>> {
         let Some(owner) = &self.owner else {
             return Ok(None);
@@ -453,7 +454,8 @@ impl Dispatch {
                     return Ok(None);
                 };
                 loan.expire(Instant::now());
-                if self.mode == DesktopMode::Background
+                if retain
+                    && self.mode == DesktopMode::Background
                     && loan.phase == Phase::Holding
                     && loan.target == target
                     && foreground == (loan.mode != Mode::Background)
@@ -1755,7 +1757,7 @@ mod tests {
             DesktopMode::Foreground
                 .scope(async {
                     let direct = Dispatch::current();
-                    let prepare = direct.prepare(TARGET, true);
+                    let prepare = direct.prepare(TARGET, true, true);
                     tokio::pin!(prepare);
                     tokio::select! {
                         biased;
@@ -1768,7 +1770,7 @@ mod tests {
                     assert!(restored.load(Ordering::SeqCst));
                     direct.start_action(TARGET);
                     direct.admit().unwrap();
-                    assert!(direct.prepare(TARGET, true).await.unwrap().is_none());
+                    assert!(direct.prepare(TARGET, true, true).await.unwrap().is_none());
                     direct.start_action(TARGET);
                     direct.admit().unwrap();
                 })
@@ -1956,6 +1958,22 @@ mod tests {
             Some(FocusCleanupError::Restore(_))
         ));
 
+        for (mode, foreground) in [(Mode::Background, false), (Mode::Active, true)] {
+            request(async {
+                let worker = Worker::begin(TARGET, PRIOR, mode, |_| Ok(())).unwrap();
+                worker.checked(desktop().snapshot().epoch).unwrap();
+                worker.run(|| Ok(())).unwrap();
+                drop(worker);
+                let dispatch = Dispatch::current();
+                let kept = dispatch.prepare(TARGET, foreground, false).await.unwrap();
+                assert!(kept.is_none());
+                assert!(desktop().lock().loan.is_none());
+                dispatch.check().unwrap();
+            })
+            .await
+            .unwrap();
+        }
+
         let other = Window { id: 6, ..TARGET };
         request(async {
             let worker = Worker::begin(TARGET, PRIOR, Mode::Background, |_| Ok(())).unwrap();
@@ -1963,7 +1981,10 @@ mod tests {
             worker.run(|| Ok(())).unwrap();
             drop(worker);
             desktop().publish(Event::Close(TARGET));
-            Dispatch::current().prepare(other, false).await.unwrap();
+            Dispatch::current()
+                .prepare(other, false, true)
+                .await
+                .unwrap();
             let worker = Worker::begin(other, PRIOR, Mode::Background, |_| Ok(())).unwrap();
             desktop().publish(Event::Close(other));
             assert!(worker.checked(desktop().snapshot().epoch).is_err());
@@ -2078,7 +2099,10 @@ mod tests {
                 .get()
                 .is_none());
             drop(worker);
-            Dispatch::current().prepare(other, false).await.unwrap();
+            Dispatch::current()
+                .prepare(other, false, true)
+                .await
+                .unwrap();
         })
         .await
         .unwrap();
@@ -2118,7 +2142,10 @@ mod tests {
                     .await
                     .unwrap();
             }
-            Dispatch::current().prepare(other, true).await.unwrap();
+            Dispatch::current()
+                .prepare(other, true, true)
+                .await
+                .unwrap();
             assert!(desktop().lock().loan.is_none());
             assert!(Dispatch::current().check().is_ok());
         })

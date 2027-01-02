@@ -291,7 +291,7 @@ impl Target {
                     .await_fact(Instant::now() + timeout, ms(10), ms(50), focused)
                     .is_some()
             },
-            click.map(|at| move || mouse::click(front, at, press)),
+            click.map(|at| move || mouse::click(front, at, press, || Ok(()))),
             |detail| {
                 let detail = format!("{} did not take the keyboard focus{detail}", self.name());
                 foreground_refused(front.hwnd, detail)

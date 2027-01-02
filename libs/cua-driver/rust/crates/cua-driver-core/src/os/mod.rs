@@ -16,6 +16,7 @@ pub use input::{
 mod boundary_guard;
 mod effect;
 mod extra;
+mod hit;
 mod native;
 mod outcome;
 
@@ -41,6 +42,7 @@ pub use crate::engine::{
 pub(crate) use effect::with_foreground;
 pub use effect::{wait_for_effect, AfterRelease, FeedSignal, Signal};
 pub use extra::*;
+pub use hit::ElementHit;
 pub use native::{
     AppList, AppNames, DesktopDetail, Display, DisplayFrame, Distorted, ImageLimits, LaunchBy,
     Monitor, Monitors, OsCapabilities, Pointer, PointerSource, RawCapture, RawDesktop, Terminated,

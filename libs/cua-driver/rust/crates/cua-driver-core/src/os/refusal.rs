@@ -33,6 +33,8 @@ pub enum RefusalCode {
     ElementDisabled,
     /// Another window is over the point.
     TargetOccluded,
+    HitMismatch,
+    HitCheckUnavailable,
     AppUnresponsive,
     /// Background input does not reach the target.
     BackgroundUnavailable,
@@ -69,6 +71,8 @@ impl RefusalCode {
             Self::ElementNotVisible => "element_not_visible",
             Self::ElementDisabled => "element_disabled",
             Self::TargetOccluded => "target_occluded",
+            Self::HitMismatch => "hit_mismatch",
+            Self::HitCheckUnavailable => "hit_check_unavailable",
             Self::AppUnresponsive => "app_unresponsive",
             Self::BackgroundUnavailable => "background_unavailable",
             Self::BackgroundUipiBlocked => "background_uipi_blocked",

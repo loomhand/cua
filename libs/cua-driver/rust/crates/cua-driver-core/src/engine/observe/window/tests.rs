@@ -362,8 +362,8 @@ impl<const OS: char> Os for Fake<OS> {
     fn windows(&self, _: WindowScope<'_>) -> Result<WindowInventory, Refusal> {
         unimplemented!()
     }
-    async fn bring_forward(&self, _: &ActivateWindow) -> Result<Activation, Refusal> {
-        unimplemented!()
+    async fn bring_forward(&self, target: &ActivateWindow) -> Result<Activation, Refusal> {
+        Ok(self.0.acts.bring_forward(target))
     }
     async fn click(&self, mut input: Input<Self, Click>) -> Sent {
         if input.call.capture_id.is_some() {

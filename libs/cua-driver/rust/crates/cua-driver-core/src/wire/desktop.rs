@@ -1186,6 +1186,12 @@ impl Operation {
                 }
             }
         }
+        if matches!((self, platform), (Click, Macos | Windows)) {
+            properties["verify_hit"] = json!({"type": "boolean",
+                "description": "With element_token: bring the element's window to the front and leave it there, \
+                hit-test the element's centre, and left-click there only when the hit element is this \
+                element or inside it; otherwise refuse with hit_mismatch and send no click. Default false."});
+        }
         let mut schema = json!({"type": "object", "additionalProperties": false});
         schema["properties"] = properties;
         let required: &[&str] = match self {

@@ -1224,6 +1224,13 @@ pub unsafe fn copy_element_attr(element: AXUIElementRef, attr_name: &str) -> Opt
     element_of(&copy_attr(element, attr_name).ok()?)
 }
 
+/// # Safety
+///
+/// `element` must be valid.
+pub(crate) unsafe fn parent_element(element: AXUIElementRef) -> Result<Option<Ax>, AXError> {
+    Ok(read_optional_attr(element, "AXParent")?.and_then(|parent| element_of(&parent)))
+}
+
 /// `element` and its `AXParent` chain, at most `max` elements, each read only
 /// when it is reached.
 ///

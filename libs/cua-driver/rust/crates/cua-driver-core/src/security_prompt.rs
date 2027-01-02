@@ -752,6 +752,7 @@ mod tests {
                 modifiers: Vec::new(),
                 action: "press".into(),
                 debug_image_out: None,
+                verify_hit: false,
                 recorded: None,
                 hold: None,
             };
