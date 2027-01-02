@@ -108,7 +108,7 @@ pub(crate) fn walk(window: &Window, walk: &TreeWalk) -> RawTree<UiaSnapshot> {
 /// caller restores it instead of retrying (#1973).
 pub(crate) fn capture(window: &Window) -> Result<WindowShot, Refusal> {
     let hwnd = window.target.window.0;
-    let read = capture::screenshot_window_image_with_source(hwnd);
+    let read = capture::screenshot_window_mapped(hwnd);
     let (image, source, crop) = read.map_err(|error| {
         let code = if input::window_is_iconic(hwnd) {
             RefusalCode::WindowMinimized

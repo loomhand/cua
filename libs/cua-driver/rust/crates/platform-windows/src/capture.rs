@@ -479,19 +479,16 @@ pub(crate) fn screenshot_window_image_with_occlusion(hwnd: u64) -> Result<(RgbaF
     Ok((image, source.occluded()))
 }
 
-/// Capture native window pixels and their source geometry.
-pub(crate) fn screenshot_window_image_with_source(
-    hwnd: u64,
-) -> Result<(RgbaFrame, CaptureSource, Option<FrameGeometry>)> {
-    let (image, source, geometry) = screenshot_window_mapped(hwnd)?;
-    if source.occluded() {
+pub(crate) fn window_action_size(hwnd: u64) -> Result<(u32, u32)> {
+    let (image, occluded) = screenshot_window_image_with_occlusion(hwnd)?;
+    if occluded {
         bail!(
             "cannot capture occluded window 0x{hwnd:x}: screen-region fallback \
                contains covering-window pixels. Call bring_to_front with this \
                window_id and take a fresh snapshot, or use get_desktop_state."
         );
     }
-    Ok((image, source, geometry))
+    image.dimensions()
 }
 
 /// Capture the final input point against the exact source frame. WGC frame
@@ -509,7 +506,8 @@ pub(crate) fn screenshot_window_click_target(
     Some((image, x, y))
 }
 
-fn screenshot_window_mapped(
+/// Capture native window pixels and their source geometry.
+pub(crate) fn screenshot_window_mapped(
     hwnd: u64,
 ) -> Result<(RgbaFrame, CaptureSource, Option<FrameGeometry>)> {
     // Issue #5783: `WS_EX_LAYERED` windows (the Wails floating ball is one)

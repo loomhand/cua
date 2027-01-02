@@ -195,9 +195,7 @@ impl Os for Native {
         if crate::win32::window_owner_pid(hwnd) != Some(target.pid.0) {
             return Err(Refusal::failed("The captured window changed owners."));
         }
-        Ok(crate::capture::screenshot_window_image_with_source(hwnd)?
-            .0
-            .dimensions()?)
+        Ok(crate::capture::window_action_size(hwnd)?)
     }
     fn capture_display(&self, display_id: Option<&str>, _cap: u32) -> Result<RawDesktop, Refusal> {
         screen::capture_display(display_id, None)
