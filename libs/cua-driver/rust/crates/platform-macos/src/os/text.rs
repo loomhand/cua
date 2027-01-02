@@ -437,7 +437,10 @@ impl TextAim {
             } else {
                 Unconfirmed::Background
             };
-            sent = doubt.told(sent);
+            let locked_terminal = self.under_lock && self.terminal;
+            sent = doubt
+                .told(sent)
+                .noted(locked_terminal.then_some(notes::TERMINAL));
         }
         if self.browser_field && !self.under_lock && matches!(typed.via, Via::Ax(_)) {
             sent = sent
@@ -1501,7 +1504,37 @@ pub(super) const BROWSER_PAGE: &str =
 mod tests {
     use super::*;
     use crate::ax::bindings;
+    use cua_driver_core::{command::Call, element_token::ResolvedElement};
     use std::cell::Cell;
+
+    fn outcome(terminal: bool, under_lock: bool, typed: Typed) -> Result<DeliveryOutcome, Refusal> {
+        let input = Input {
+            call: Call::default(),
+            action: Text {
+                text: "hello".into(),
+                delay_ms: None,
+                locked: under_lock,
+            },
+            desktop: false,
+            pid: 1,
+            window_id: Some(7),
+            element: ResolvedElement::None,
+            point: None,
+        };
+        let aim = TextAim {
+            window: Some(7),
+            element: None,
+            chars: 5,
+            terminal,
+            forwards_keys: false,
+            no_keys: None,
+            under_lock,
+            browser_field: false,
+            clicked: None,
+            scope: None,
+        };
+        aim.outcome(&input, typed)
+    }
 
     /// A kitty view that reads `before`, then "$ git status", whose writes return `error`; and its
     /// reads.
@@ -1551,6 +1584,24 @@ mod tests {
             bindings::kAXErrorAPIDisabled,
         ] {
             assert!(kitty(error, "").0.is_none(), "error {error}");
+        }
+    }
+
+    #[test]
+    fn every_unconfirmed_terminal_route_names_the_terminal() {
+        for (via, under_lock) in [
+            (Via::Ax("AXValue"), false),
+            (Via::Keys, false),
+            (Via::KeysInFront, false),
+            (Via::Keys, true),
+        ] {
+            let named = |terminal| {
+                let typed = Typed::new(via, (false, None));
+                let sent = outcome(terminal, under_lock, typed).unwrap();
+                sent.notes.contains(&notes::TERMINAL.into())
+            };
+            assert!(named(true), "{via:?} {under_lock}");
+            assert!(!named(false), "{via:?} {under_lock}");
         }
     }
 
