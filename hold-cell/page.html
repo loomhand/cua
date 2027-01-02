@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>hold-chrome</title>
+<style>html,body{margin:0;height:100%}button{position:fixed;inset:0;width:100%;height:100%}</style>
+<button>chrome</button>
+<script>
+let sending = Promise.resolve();
+const button = document.querySelector("button");
+const note = (e, t) => {
+  const body = JSON.stringify({ e, t });
+  sending = sending.then(() => fetch("/note", { method: "POST", body }));
+};
+button.addEventListener("mousedown", (v) => v.button === 0 && note("down", v.timeStamp));
+button.addEventListener("mouseup", (v) => v.button === 0 && note("up", v.timeStamp));
+button.addEventListener("click", () => note("click", null));
+</script>

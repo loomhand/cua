@@ -1,0 +1,47 @@
+# loomhand fork: temporary, compares the X11 click hold at 2, 28 (default) and 35 ms on real toolkits.
+name: "Fork: Click hold cell"
+
+on:
+  push:
+    branches: ["ci/sync-v0.92.2-hold"]
+
+permissions:
+  contents: read
+
+env:
+  CUA_DRIVER_RS_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY: "0"
+  DO_NOT_TRACK: "1"
+  CARGO_NET_RETRY: "10"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  hold:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang pkg-config libdbus-1-dev libei-dev libxkbcommon-dev libx11-dev libxi-dev libxtst-dev libxext-dev libwayland-dev \
+            xvfb xauth x11-utils openbox dbus-x11 at-spi2-core python3-gi gir1.2-gtk-3.0 python3-pyqt5 python3-xlib
+          google-chrome --version
+      - name: Build the driver
+        working-directory: libs/cua-driver/rust
+        run: |
+          git rev-parse HEAD
+          cargo build --locked -p cua-driver
+      - name: Click hold cell
+        timeout-minutes: 15
+        run: |
+          xvfb-run -a --server-args="-screen 0 1280x1024x24 -noreset" dbus-run-session -- \
+            /usr/bin/python3 -I hold-cell/run.py --driver "$PWD/libs/cua-driver/rust/target/debug/cua-driver" --count 100
