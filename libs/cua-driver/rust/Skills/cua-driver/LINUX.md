@@ -173,16 +173,22 @@ pooled: when a session ends or stays idle, its pair is parked and kept for the
 X server's lifetime, because removing a master device crashes every running
 Qt 6.5+ client (QTBUG-146876, #7325). With `CUA_DRIVER_RS_REMOVE_MPX_MASTERS=1`
 in the environment of `cua-driver serve`, the pairs this driver takes are
-removed when released, never pooled: each input call adds a fresh pair, the
-pair is removed when the call ends (after a popup its click opened has
-closed), and startup removes the pairs left by a driver that is gone. Only
+removed when released, never pooled: the pair goes once the session has sent no
+input for half a second, its target answers again and a popup its click opened
+has closed. The next input of the session before that keeps the pair, and the
+end of the session waits for the same moment, because a GTK 3 app can crash
+when a pair it still uses goes. A driver that is asked to stop waits for it up
+to a second, and startup removes the pairs left by a driver that is gone. Only
 the value `1` turns it on, and it is read once per process; a daemon started
 without it keeps the pooling. Choose it when a master keyboard left on the
 server costs more than the Qt crash: Chrome on X11 drops core keyboard input,
 the user's typing included, while an extra master keyboard exists. With the
-flag that time is one input call, or as long as a popup its click opened stays
-mapped, at most 30 minutes. A call that timed out removes its pair when its
-worker stops, which can be after the reply. A background hover keeps its pair
+flag that time is the input plus about half a second, or as long as the target
+does not answer, at most a minute, or a popup its click opened stays mapped, at
+most 30 minutes. An app that hangs for longer than that minute can still crash
+when it wakes up.
+A call that timed out starts that wait when its worker stops, which can be
+after the reply. A background hover keeps its pair
 until the session's next pointer or key input, the end of the session, or 30
 minutes idle.
 
