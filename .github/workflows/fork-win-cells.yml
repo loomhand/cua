@@ -1,0 +1,49 @@
+# loomhand fork: temporary, runs the Windows desktop cells of the sync against the driver built from this commit.
+name: "Fork: Windows desktop cells"
+
+on:
+  push:
+    branches: ["ci/sync-v0.92.2-win"]
+
+permissions:
+  contents: read
+
+env:
+  CUA_DRIVER_RS_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY: "0"
+  DO_NOT_TRACK: "1"
+  CARGO_NET_RETRY: "10"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  cells:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the driver
+        shell: bash
+        working-directory: libs/cua-driver/rust
+        run: |
+          git rev-parse HEAD
+          cargo build --locked -p cua-driver
+      - name: Build the test app
+        shell: pwsh
+        run: |
+          $net = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+          New-Item -ItemType Directory -Force win-cells\bin | Out-Null
+          & "$net\csc.exe" /nologo /target:winexe /platform:x64 "/lib:$net\WPF" /out:win-cells\bin\cellapp.exe `
+            /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Xaml.dll `
+            /r:WindowsBase.dll /r:PresentationCore.dll /r:PresentationFramework.dll /r:UIAutomationProvider.dll /r:UIAutomationTypes.dll `
+            win-cells\cellapp.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Desktop cells
+        shell: bash
+        timeout-minutes: 20
+        env:
+          PYTHONUTF8: "1"
+        run: python -I win-cells/run.py --driver libs/cua-driver/rust/target/debug/cua-driver.exe --app win-cells/bin/cellapp.exe
