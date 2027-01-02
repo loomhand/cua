@@ -26,6 +26,7 @@ use cua_driver_core::{
 
 use std::sync::Arc;
 
+use crate::apple_events::AUTOMATION_CONSENT_PENDING;
 use crate::apps;
 use crate::ax::bindings::{
     copy_bool_attr, copy_children, copy_element_attr, copy_number_attr_checked, copy_string_attr,
@@ -218,7 +219,12 @@ unsafe fn search(
 /// opened may still be open and would take them.
 fn allows_key_fallback(run: &BackgroundRun) -> bool {
     let fault = run.result.as_ref().err().and_then(Refusal::fault);
-    let disabled = fault.is_some_and(|fault| fault.reason == Some(MENU_ITEM_DISABLED));
+    let disabled = fault.is_some_and(|fault| {
+        matches!(
+            fault.reason,
+            Some(MENU_ITEM_DISABLED | AUTOMATION_CONSENT_PENDING)
+        )
+    });
     disabled && !run.menu_left_open
 }
 
@@ -423,6 +429,8 @@ mod tests {
         };
         let disabled = || Refusal::background("disabled").reason(MENU_ITEM_DISABLED);
         assert!(allows(disabled(), false));
+        let pending = Refusal::background("disabled").reason(AUTOMATION_CONSENT_PENDING);
+        assert!(allows(pending, false));
         // A menu the route opened may still be open: keys would land in it.
         assert!(!allows(disabled(), true));
         assert!(!allows(Refusal::background("no consent"), false));

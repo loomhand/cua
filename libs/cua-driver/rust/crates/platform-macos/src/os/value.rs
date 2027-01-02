@@ -965,6 +965,11 @@ mod tests {
         for (cause, code, uncertain) in [
             ("automation_denied", RefusalCode::SetValueUnavailable, false),
             (
+                crate::apple_events::AUTOMATION_CONSENT_PENDING,
+                RefusalCode::SetValueUnavailable,
+                false,
+            ),
+            (
                 "automation_consent_required",
                 RefusalCode::PermissionDenied,
                 false,

@@ -17,18 +17,23 @@
 //! may trigger a consent prompt. With `serve --no-automation-prompts`, only
 //! explicitly granted targets may receive scripting actions.
 
+use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use cua_driver_core::{pacing::poll_until, process::wait_or_kill};
 
 use crate::permissions::panel::host_app_name;
 
+pub(crate) const AUTOMATION_CONSENT_PENDING: &str = "automation_consent_pending";
+
 static REFUSE_UNGRANTED_AUTOMATION: AtomicBool = AtomicBool::new(false);
+static CONSENT_ASKS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 pub fn refuse_ungranted_automation(refuse: bool) {
     REFUSE_UNGRANTED_AUTOMATION.store(refuse, Ordering::Release);
@@ -86,6 +91,17 @@ fn permission_from_status(status: i32) -> AutomationPermission {
 
 /// Read this process's Automation permission for `bundle_id` without asking.
 pub fn automation_permission(bundle_id: &str) -> AutomationPermission {
+    if CONSENT_ASKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(bundle_id)
+    {
+        return AutomationPermission::NeedsConsent;
+    }
+    determine_permission(bundle_id, false)
+}
+
+fn determine_permission(bundle_id: &str, ask_user: bool) -> AutomationPermission {
     let mut desc = AeDesc {
         descriptor_type: 0,
         data_handle: std::ptr::null_mut(),
@@ -102,8 +118,14 @@ pub fn automation_permission(bundle_id: &str) -> AutomationPermission {
     if created != 0 {
         return AutomationPermission::Unknown(created as i32);
     }
-    let status =
-        unsafe { AEDeterminePermissionToAutomateTarget(&desc, TYPE_WILDCARD, TYPE_WILDCARD, 0) };
+    let status = unsafe {
+        AEDeterminePermissionToAutomateTarget(
+            &desc,
+            TYPE_WILDCARD,
+            TYPE_WILDCARD,
+            u8::from(ask_user),
+        )
+    };
     unsafe { AEDisposeDesc(&mut desc) };
     permission_from_status(status)
 }
@@ -191,12 +213,16 @@ fn script_error_refusal(stderr: &str, host_app: impl FnOnce() -> String) -> Scri
 }
 
 pub(crate) fn ensure_permitted(bundle_id: &str, app_name: &str) -> Result<(), ScriptRefusal> {
+    let target = bundle_id.to_owned();
     check_permission(
         automation_permission(bundle_id),
         REFUSE_UNGRANTED_AUTOMATION.load(Ordering::Acquire),
         bundle_id,
         app_name,
         host_app_name,
+        move || {
+            determine_permission(&target, true);
+        },
     )
 }
 
@@ -206,6 +232,7 @@ fn check_permission(
     bundle_id: &str,
     app_name: &str,
     host_app: impl FnOnce() -> String,
+    ask: impl FnOnce() + Send + 'static,
 ) -> Result<(), ScriptRefusal> {
     match permission {
         AutomationPermission::Denied => Err(ScriptRefusal {
@@ -237,8 +264,44 @@ fn check_permission(
                 ),
             })
         }
+        AutomationPermission::NeedsConsent => {
+            let reason = if ask_once(bundle_id, ask) {
+                format!(
+                    "macOS may ask the user for Automation consent for {app_name}; nothing was \
+                     sent, and the background route works once it is granted"
+                )
+            } else {
+                format!(
+                    "the Automation consent request for {app_name} could not be started; \
+                     nothing was sent"
+                )
+            };
+            Err(ScriptRefusal {
+                code: AUTOMATION_CONSENT_PENDING,
+                reason,
+            })
+        }
         _ => Ok(()),
     }
+}
+
+fn ask_once(bundle_id: &str, ask: impl FnOnce() + Send + 'static) -> bool {
+    let asking = || CONSENT_ASKS.lock().unwrap_or_else(PoisonError::into_inner);
+    if !asking().insert(bundle_id.to_owned()) {
+        return true;
+    }
+    let key = bundle_id.to_owned();
+    let spawned = std::thread::Builder::new()
+        .name("cua-automation-ask".into())
+        .spawn(move || {
+            ask();
+            asking().remove(&key);
+        });
+    if spawned.is_err() {
+        asking().remove(bundle_id);
+        return false;
+    }
+    true
 }
 
 const FINDER_BUNDLE_ID: &str = "com.apple.finder";
@@ -412,14 +475,7 @@ pub fn save_document(
     app_name: &str,
     path: &Path,
 ) -> Result<SavedDocument, ScriptRefusal> {
-    let permission = automation_permission(bundle_id);
-    check_permission(
-        permission,
-        REFUSE_UNGRANTED_AUTOMATION.load(Ordering::Acquire),
-        bundle_id,
-        app_name,
-        host_app_name,
-    )?;
+    ensure_permitted(bundle_id, app_name)?;
     let before = modified_time(path);
     let path_text = path.to_string_lossy();
     let result = run_script(
@@ -427,45 +483,21 @@ pub fn save_document(
         &[&path_text, bundle_id],
         Duration::from_secs(30),
     );
-    save_result(
-        result,
-        permission,
-        || automation_permission(bundle_id),
-        app_name,
-        path,
-    )?;
+    save_result(result, app_name, path)?;
     let file_written = wait_for_new_mtime(path, before, Duration::from_millis(1500));
     Ok(SavedDocument { file_written })
 }
 
 pub(crate) fn save_result(
     result: Result<String, ScriptRefusal>,
-    before: AutomationPermission,
-    after: impl FnOnce() -> AutomationPermission,
     app_name: &str,
     path: &Path,
 ) -> Result<(), ScriptRefusal> {
     let answer = match result {
         Err(refusal) if refusal.code == "automation_timeout" => {
-            let after = (before == AutomationPermission::NeedsConsent).then(after);
-            return Err(match after {
-                Some(AutomationPermission::NeedsConsent) => ScriptRefusal {
-                    code: "automation_consent_pending",
-                    reason: format!(
-                        "Cua Driver still has no Automation permission for {app_name} (a macOS \
-                         consent prompt may be waiting for the user), so no save reached it"
-                    ),
-                },
-                Some(AutomationPermission::Denied) => ScriptRefusal {
-                    code: "automation_consent_declined",
-                    reason: format!(
-                        "the user declined Automation for {app_name}, so no save reached it"
-                    ),
-                },
-                _ => ScriptRefusal {
-                    code: refusal.code,
-                    reason: format!("{app_name} did not answer within 30 s"),
-                },
+            return Err(ScriptRefusal {
+                code: refusal.code,
+                reason: format!("{app_name} did not answer within 30 s"),
             });
         }
         result => result?,
@@ -536,23 +568,25 @@ mod tests {
     #[test]
     fn a_save_whose_modified_flag_cannot_be_read_is_unconfirmed() {
         let path = Path::new("/tmp/a.txt");
-        let granted = AutomationPermission::Granted;
-        let after = || AutomationPermission::Granted;
-        let unread = save_result(Ok("saved-unread".into()), granted, after, "TextEdit", path)
+        let unread = save_result(Ok("saved-unread".into()), "TextEdit", path)
             .expect_err("an unread flag does not confirm the save");
         assert_eq!(unread.code, "save_unconfirmed");
-        assert_eq!(
-            save_result(Ok("false".into()), granted, after, "TextEdit", path),
-            Ok(())
-        );
+        assert_eq!(save_result(Ok("false".into()), "TextEdit", path), Ok(()));
         let failed = ScriptRefusal {
             code: "automation_failed",
             reason: "the save raised".into(),
         };
         assert_eq!(
-            save_result(Err(failed.clone()), granted, after, "TextEdit", path),
+            save_result(Err(failed.clone()), "TextEdit", path),
             Err(failed)
         );
+        let timed_out = ScriptRefusal {
+            code: "automation_timeout",
+            reason: "a macOS Automation prompt may be waiting for the user".into(),
+        };
+        let timeout = save_result(Err(timed_out), "TextEdit", path).unwrap_err();
+        assert_eq!(timeout.code, "automation_timeout");
+        assert!(!timeout.reason.contains("prompt"), "{}", timeout.reason);
     }
 
     #[test]
@@ -582,18 +616,28 @@ mod tests {
                 (AutomationPermission::NotRunning, Some("automation_failed")),
                 (
                     AutomationPermission::NeedsConsent,
-                    refuse.then_some("automation_consent_required"),
+                    Some(if refuse {
+                        "automation_consent_required"
+                    } else {
+                        "automation_consent_pending"
+                    }),
                 ),
                 (
                     AutomationPermission::Unknown(-50),
                     refuse.then_some("automation_consent_required"),
                 ),
             ] {
-                let result =
-                    check_permission(permission, refuse, "com.apple.TextEdit", "TextEdit", || {
+                let result = check_permission(
+                    permission,
+                    refuse,
+                    "com.apple.TextEdit",
+                    "TextEdit",
+                    || {
                         assert_eq!(permission, AutomationPermission::Denied);
                         "Example Host".into()
-                    });
+                    },
+                    || {},
+                );
                 assert_eq!(result.as_ref().err().map(|r| r.code), expected);
                 if expected == Some("automation_denied") {
                     let reason = &result.as_ref().unwrap_err().reason;
@@ -617,6 +661,97 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_app_not_yet_asked_is_refused_at_once_while_macos_asks_once() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{mpsc, Arc};
+        const BUNDLE: &str = "test.cua.consent-ask-once";
+        let pending = |ask: Box<dyn FnOnce() + Send>| {
+            check_permission(
+                AutomationPermission::NeedsConsent,
+                false,
+                BUNDLE,
+                "TextEdit",
+                || "Example Host".into(),
+                ask,
+            )
+        };
+        let wait_for = |done: &dyn Fn() -> bool| {
+            poll_until(Duration::from_secs(5), Duration::from_millis(10), || {
+                done().then_some(())
+            })
+            .is_some()
+        };
+        let asks = Arc::new(AtomicUsize::new(0));
+        let (release, released) = mpsc::channel::<()>();
+        let (answered, answer) = mpsc::channel();
+        let first_asks = asks.clone();
+        std::thread::spawn(move || {
+            let _ = answered.send(pending(Box::new(move || {
+                first_asks.fetch_add(1, Ordering::SeqCst);
+                let _ = released.recv();
+            })));
+        });
+        let first = answer
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the refusal does not wait for the ask")
+            .expect_err("an app not yet asked is refused");
+        assert_eq!(first.code, "automation_consent_pending");
+        assert!(
+            first.reason.contains("macOS may ask the user"),
+            "{}",
+            first.reason
+        );
+        assert!(
+            wait_for(&|| asks.load(Ordering::SeqCst) == 1),
+            "the ask started"
+        );
+
+        let second_asks = asks.clone();
+        let second = pending(Box::new(move || {
+            second_asks.fetch_add(1, Ordering::SeqCst);
+        }))
+        .expect_err("refused while the ask is pending");
+        assert_eq!(second.code, "automation_consent_pending");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            asks.load(Ordering::SeqCst),
+            1,
+            "no second ask while one is pending"
+        );
+
+        release.send(()).expect("release the ask");
+        assert!(
+            wait_for(&|| !CONSENT_ASKS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(BUNDLE)),
+            "the finished ask is forgotten"
+        );
+        let third_asks = asks.clone();
+        let _ = pending(Box::new(move || {
+            third_asks.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert!(
+            wait_for(&|| asks.load(Ordering::SeqCst) == 2),
+            "a later save asks again"
+        );
+    }
+
+    #[test]
+    fn a_pending_consent_ask_reads_as_needs_consent_without_an_apple_event() {
+        const BUNDLE: &str = "test.cua.consent-ask-in-flight";
+        let asking = || CONSENT_ASKS.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_ne!(
+            automation_permission(BUNDLE),
+            AutomationPermission::NeedsConsent
+        );
+        asking().insert(BUNDLE.into());
+        let permission = automation_permission(BUNDLE);
+        asking().remove(BUNDLE);
+        assert_eq!(permission, AutomationPermission::NeedsConsent);
     }
 
     #[test]

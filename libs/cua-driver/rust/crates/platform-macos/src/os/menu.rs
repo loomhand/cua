@@ -22,6 +22,7 @@ use super::{
     refuse::windowserver_connection_refusal,
     Native,
 };
+use crate::apple_events::AUTOMATION_CONSENT_PENDING;
 use crate::ax::bindings::{
     ax_get_window_id, copy_action_names, copy_bool_attr, copy_children, copy_element_attr,
     copy_string_attr, listed_window, perform_action, set_bool_attr_true, window_of_app, AXError,
@@ -457,6 +458,7 @@ fn save_failure(message: &str, refusal: crate::apple_events::ScriptRefusal) -> R
         "automation_consent_required" | "save_unconfirmed" | "automation_timeout" => {
             super::refuse::script_refused(refusal.code, detail)
         }
+        AUTOMATION_CONSENT_PENDING => Refusal::background(detail).reason(refusal.code),
         _ => background_unavailable(detail),
     }
 }
@@ -1439,11 +1441,19 @@ mod tests {
                 RefusalCode::PermissionDenied,
                 Effect::Refused,
             ),
+            (
+                AUTOMATION_CONSENT_PENDING,
+                RefusalCode::BackgroundUnavailable,
+                Effect::Refused,
+            ),
         ] {
             let failed = failure(code);
             assert!(failed.is(refusal), "{failed}");
             assert_eq!(failed.fault().unwrap().effect, effect, "{code}");
         }
+        let pending = failure(AUTOMATION_CONSENT_PENDING);
+        let reason = pending.fault().unwrap().reason;
+        assert_eq!(reason, Some(AUTOMATION_CONSENT_PENDING));
     }
 
     #[test]
