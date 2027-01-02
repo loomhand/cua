@@ -18,10 +18,7 @@ PAIR_FIRST = (ADD, PLUG_POINTER, ATTACH_POINTER, PLUG_KEYBOARD, ATTACH_KEYBOARD)
 PAUSE = 0.1
 Variant = collections.namedtuple("Variant", "name order paused keys stays", defaults=(True, False))
 VARIANTS = (
-    Variant("as now", AS_NOW, ()),
-    Variant("100 ms after each step", AS_NOW, AS_NOW),
     Variant("pair first, no pause", PAIR_FIRST, ()),
-    Variant("100 ms between pair added and pointer attached", AS_NOW, (ADD,)),
 )
 
 
@@ -61,6 +58,7 @@ class Steps(bare.Bare):
 
 
 if __name__ == "__main__":
+    bare.ROUNDS = 200
     code = bare.main(Steps, VARIANTS)
     sys.stdout.flush()
     run.stop_xorg()
