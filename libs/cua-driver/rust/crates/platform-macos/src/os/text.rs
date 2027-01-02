@@ -439,6 +439,7 @@ impl TextAim {
             };
             sent = doubt.told(sent);
         }
+        sent = sent.noted(self.terminal.then_some(notes::TERMINAL));
         if self.browser_field && !self.under_lock && matches!(typed.via, Via::Ax(_)) {
             sent = sent
                 .note("This is the browser's own field, not one of the page.")
@@ -599,10 +600,9 @@ impl Unconfirmed {
     fn told(self, sent: DeliveryOutcome) -> DeliveryOutcome {
         let sent = match self {
             Self::UnderLock => sent.note(notes::SCREEN_LOCKED),
-            Self::Terminal => sent.note(notes::TERMINAL),
             Self::WebEcho { .. } => sent.note(PAGE_MAY_NOT_KNOW),
             Self::Elsewhere => sent.note(FOCUS_UNPROVEN),
-            Self::Rewritten | Self::Foreground | Self::Background => sent,
+            Self::Rewritten | Self::Terminal | Self::Foreground | Self::Background => sent,
         };
         match self.next() {
             Some((way, why)) => sent.escalate(way, why),
@@ -1501,7 +1501,39 @@ pub(super) const BROWSER_PAGE: &str =
 mod tests {
     use super::*;
     use crate::ax::bindings;
+    use cua_driver_core::{
+        action_record::ActionEffect, command::Call, element_token::ResolvedElement,
+    };
     use std::cell::Cell;
+
+    fn outcome(terminal: bool, under_lock: bool, typed: Typed) -> Result<DeliveryOutcome, Refusal> {
+        let input = Input {
+            call: Call::default(),
+            action: Text {
+                text: "hello".into(),
+                delay_ms: None,
+                locked: under_lock,
+            },
+            desktop: false,
+            pid: 1,
+            window_id: Some(7),
+            element: ResolvedElement::None,
+            point: None,
+        };
+        let aim = TextAim {
+            window: None,
+            element: None,
+            chars: 5,
+            terminal,
+            forwards_keys: false,
+            no_keys: None,
+            under_lock,
+            browser_field: false,
+            clicked: None,
+            scope: None,
+        };
+        aim.outcome(&input, typed)
+    }
 
     /// A kitty view that reads `before`, then "$ git status", whose writes return `error`; and its
     /// reads.
@@ -1551,6 +1583,31 @@ mod tests {
             bindings::kAXErrorAPIDisabled,
         ] {
             assert!(kitty(error, "").0.is_none(), "error {error}");
+        }
+    }
+
+    #[test]
+    fn every_terminal_route_names_the_terminal_once() {
+        for (via, under_lock) in [
+            (Via::Ax("AXValue"), false),
+            (Via::Keys, false),
+            (Via::KeysInFront, false),
+            (Via::Keys, true),
+        ] {
+            for (verified, rewritten) in [(false, false), (true, false), (false, true)] {
+                let named = |terminal| {
+                    let mut typed = Typed::new(via, (verified, None));
+                    typed.rewritten = rewritten;
+                    let sent = outcome(terminal, under_lock, typed).unwrap();
+                    let confirmed = sent.record.effect == ActionEffect::Confirmed;
+                    assert_eq!(confirmed, verified, "{via:?} {under_lock}");
+                    let notes = sent.notes.iter();
+                    notes.filter(|note| *note == notes::TERMINAL).count()
+                };
+                let case = format!("{via:?} {under_lock} {verified} {rewritten}");
+                assert_eq!(named(true), 1, "{case}");
+                assert_eq!(named(false), 0, "{case}");
+            }
         }
     }
 
