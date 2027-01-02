@@ -1815,14 +1815,18 @@ fn button_code(button: u8) -> Result<Key> {
     }
 }
 
+fn button_event(button: u8, press: bool) -> Result<[InputEvent; 1]> {
+    let code = button_code(button)?;
+    Ok([InputEvent::new(EventType::KEY, code.0, i32::from(press))])
+}
+
 fn emit_button(
     req: Request<'_>,
     device: &mut VirtualDevice,
     button: u8,
     press: bool,
 ) -> Result<()> {
-    let code = button_code(button)?;
-    let event = [InputEvent::new(EventType::KEY, code.0, i32::from(press))];
+    let event = button_event(button, press)?;
     if press {
         req.send(|| device.emit(&event))?;
     } else {
@@ -2684,22 +2688,27 @@ pub fn send_virtual_pointer_click(
             (click.x, click.y),
         );
         let (press_ms, gap_ms) = click_cadence();
+        let active = || probe.active_window().map_or(0, u64::from);
+        let windows = (click.target_window, active());
+        let live = || (probe.window_viewable(windows.0 as Window), active());
         let mut pressed = false;
         let train = (|| -> Result<_> {
             let mut release = None;
             for i in 0..count {
-                emit_button(req, device, click.button, true)?;
+                req.send_press(i, windows, live, || {
+                    Ok(device.emit(&button_event(click.button, true)?)?)
+                })?;
                 pressed = true;
                 // A real press and release are separate evdev frames; give
                 // the toolkit a press it can see before the release lands.
-                req.pause(Duration::from_millis(press_ms));
+                std::thread::sleep(Duration::from_millis(press_ms));
                 release = before_release();
                 emit_button(req, device, click.button, false)?;
                 // Multi-click cadence: keep press→press well under the toolkit
                 // double-click threshold (GTK default 250 ms) so count=2 lands
                 // as a real double-click, not two singles.
                 if count > 1 && i + 1 < count {
-                    req.pause(Duration::from_millis(gap_ms));
+                    std::thread::sleep(Duration::from_millis(gap_ms));
                 }
             }
             Ok(release)

@@ -223,7 +223,7 @@ impl X {
     }
 
     /// The window still exists and is mapped (a destroyed dialog fails both).
-    fn window_viewable(&self, window: Window) -> bool {
+    pub(super) fn window_viewable(&self, window: Window) -> bool {
         self.conn
             .get_window_attributes(window)
             .ok()

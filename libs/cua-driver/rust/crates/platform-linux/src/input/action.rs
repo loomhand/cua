@@ -116,12 +116,18 @@ impl Action {
     }
 
     fn queue<T>(&self, send: impl FnOnce() -> T) -> Result<T> {
+        self.in_time(|| {
+            self.watch.check()?;
+            Ok(send())
+        })
+    }
+
+    fn in_time<T>(&self, send: impl FnOnce() -> Result<T>) -> Result<T> {
         let _sending = lock(&self.sending);
         if self.is_abandoned() || Instant::now() >= self.deadline {
             return Err(out_of_time());
         }
-        self.watch.check()?;
-        Ok(send())
+        send()
     }
 
     /// The caller stopped waiting: refuse every later [`Action::admit`].
@@ -231,6 +237,23 @@ impl<'a> Request<'a> {
         send: impl FnOnce() -> Result<T, E>,
     ) -> Result<T> {
         self.admit(send)?.map_err(Into::into)
+    }
+
+    pub(super) fn send_press<T>(
+        self,
+        index: usize,
+        (target, prior): (u64, u64),
+        live: impl FnOnce() -> (bool, u64),
+        send: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let Some(action) = self.action else {
+            Dispatch::current().admit_press(index, target, prior, live)?;
+            return send();
+        };
+        action.in_time(|| {
+            action.watch.admit_press(index, target, prior, live)?;
+            send()
+        })
     }
 
     /// Send and flush a press; see [`Action::admit_hold`].
@@ -415,6 +438,42 @@ mod tests {
                 "budget {budget} ms"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_click_goes_on_when_its_first_press_activates_the_target() {
+        use cua_driver_core::desktop_state::{desktop, request, Event, Mode, Window, Worker};
+        use cua_driver_core::lanes::DesktopCall;
+        let (target, prior) = (Window { pid: 1, id: 10 }, Window { pid: 2, id: 20 });
+        let ids = (target.id, prior.id);
+        let call = DesktopCall::acquire().await.unwrap();
+        let click = request(async {
+            let worker = Worker::begin(target, prior, Mode::Background, |_| Ok(())).unwrap();
+            worker.validate(|| Ok(())).unwrap();
+            worker
+                .run(|| {
+                    let action = Action::new(Duration::from_secs(60));
+                    let req = Request::new(&action);
+                    let front = |id| move || (true, id);
+                    req.send_press(0, ids, front(prior.id), || Ok(()))?;
+                    desktop().publish(Event::Focus(target));
+                    assert!(req.send(|| Ok::<_, anyhow::Error>(())).is_err());
+                    req.send_press(1, ids, front(target.id), || Ok(()))?;
+                    for (index, front) in [
+                        (0, (true, target.id)),
+                        (1, (true, 30)),
+                        (1, (false, target.id)),
+                    ] {
+                        let sent = req.send_press(index, ids, || front, || Ok(()));
+                        assert!(sent.is_err(), "press {index} with {front:?}");
+                    }
+                    action.abandon();
+                    assert!(req.send_press(1, ids, front(target.id), || Ok(())).is_err());
+                    Ok(())
+                })
+                .unwrap();
+        });
+        call.scope(click).await.unwrap();
     }
 
     #[test]
