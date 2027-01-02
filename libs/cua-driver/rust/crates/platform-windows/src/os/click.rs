@@ -54,6 +54,11 @@ impl Native {
         if input.desktop {
             return self.click_screen(input).await;
         }
+        if input.action.button == "middle" && input.call.delivery.is_background() {
+            return Err(Refusal::background(
+                "a background click sends no middle button",
+            ));
+        }
         let mut act = Aimed::prepare(self, input, Self::click_aim, Self::click_show).await?;
         if let Attempt::Done(sent) = self.control_press(&mut act).await? {
             return Ok(sent);
@@ -726,6 +731,31 @@ fn finish_pixel_uia_attempt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cua_driver_core::wire::Operation;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_background_middle_click_is_refused_before_any_input() {
+        let tool = Native::for_test().tool(Operation::Click);
+        for args in [
+            json!({"pid": 1, "window_id": 2, "x": 10, "y": 10, "button": "middle"}),
+            json!({"pid": 1, "window_id": 2, "x": 10, "y": 10, "button": "middle", "delivery_mode": "background"}),
+        ] {
+            let result = tool.invoke(args.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{args}");
+            let structured = result.structured_content.expect("structured refusal");
+            assert_eq!(structured["code"], "background_unavailable", "{args}");
+            assert_eq!(structured["effect"], "refused", "{args}");
+            assert_eq!(
+                structured["escalation"]["recommended"], "foreground",
+                "{args}"
+            );
+            assert_eq!(
+                structured["escalation"]["reason"], "a background click sends no middle button",
+                "{args}"
+            );
+        }
+    }
 
     #[test]
     fn only_a_completed_miss_permits_another_transport() {

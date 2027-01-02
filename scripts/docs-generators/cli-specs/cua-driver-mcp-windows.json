@@ -496,7 +496,7 @@
    "read_only": true
   },
   {
-   "description": "Use an element_token from this turn's latest get_window_state for UIA actions, including on minimized or hidden windows. Use action:\"expand\" for a dropdown. For custom surfaces use x/y in the visible window's screenshot. Choose exactly one addressing mode. Window scope requires pid. Desktop scope omits it.\n\nTry background first. Pixel clicks try UIA Invoke before PostMessage. If neither can deliver, background_unavailable signals that foreground input may be needed. Foreground clicks can take focus. debug_image_out is unsupported.",
+   "description": "Use an element_token from this turn's latest get_window_state for UIA actions, including on minimized or hidden windows. Use action:\"expand\" for a dropdown. For custom surfaces use x/y in the visible window's screenshot. Choose exactly one addressing mode. Window scope requires pid. Desktop scope omits it.\n\nTry background first. Pixel clicks try UIA Invoke before PostMessage. If neither can deliver, background_unavailable signals that foreground input may be needed. Foreground clicks can take focus. A background window click with middle is refused: pass delivery_mode:\"foreground\". debug_image_out is unsupported.",
    "destructive": true,
    "idempotent": false,
    "input_schema": {
