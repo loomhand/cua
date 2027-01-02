@@ -254,7 +254,9 @@ fn write(
     // A native Win32 edit (classic Notepad, dialogs, WinForms text boxes):
     // replace its text the way typing does, so the app is told and a multiline
     // edit whose UIA proxy refuses the value write still takes it (#7713).
-    if let Some(edit) = native.and_then(edit::edit_for_window) {
+    let edit =
+        native.and_then(|raw| edit::edit_for_window(combo::combobox_ex_edit(raw).unwrap_or(raw)));
+    if let Some(edit) = edit {
         if edit.read_only {
             return Err(no_route(target, "the edit control is read-only"));
         }
