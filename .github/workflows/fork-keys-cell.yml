@@ -3,7 +3,7 @@ name: "Fork: User keys cell"
 
 on:
   push:
-    branches: ["ci/sync-v0.92.2-pairs"]
+    branches: ["ci/sync-v0.92.2-steps"]
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ defaults:
 
 jobs:
   pairs:
-    name: pairs without a driver (${{ matrix.chrome }})
+    name: order of the steps without a driver (${{ matrix.chrome }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -31,10 +31,6 @@ jobs:
         include:
           - chrome: google-chrome
             least: 0
-          - chrome: google-chrome-beta
-            least: 160
-          - chrome: google-chrome-unstable
-            least: 160
     env:
       CHROME: ${{ matrix.chrome }}
     steps:
@@ -65,11 +61,13 @@ jobs:
           DISPLAY: ":77"
           XDG_SESSION_TYPE: x11
           LEAST: ${{ matrix.least }}
-        run: dbus-run-session -- /usr/bin/python3 -I keys-cell/bare.py --out "$RUNNER_TEMP/keys" --minutes 46 --chrome "$CHROME" --least "$LEAST"
+        run: |
+          dbus-run-session -- /usr/bin/python3 -I keys-cell/steps.py --out "$RUNNER_TEMP/keys" --minutes 46 --chrome "$CHROME" --least "$LEAST" | tee "$RUNNER_TEMP/steps.txt"
+          grep -q "Google Chrome 158\." "$RUNNER_TEMP/steps.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: pairs-logs-${{ matrix.chrome }}
+          name: steps-logs-${{ matrix.chrome }}
           path: |
             ${{ runner.temp }}/keys/*.err
             ${{ runner.temp }}/keys/*/*.err

@@ -56,6 +56,9 @@ class Bare(Round):
             self.pairs.attach(f"{name} uinput keyboard", SLAVE_KEYBOARD, keyboard)
         return pointer, parts
 
+    def ended(self):
+        pass
+
     def drop(self, pointer, parts):
         if pointer is not None:
             self.pairs.remove(pointer)
@@ -86,6 +89,7 @@ class Bare(Round):
                 if not self.browser.ended():
                     continue
                 exits += 1
+                self.ended()
                 said = self.browser.said()
                 at = gdk_time(said, began - began % 86400)
                 print(f"  round {rounds}: CHROME ENDED, code {self.browser.proc.returncode}, {GDK_LINE} line "
@@ -104,7 +108,7 @@ class Bare(Round):
                   f"the last Chrome got {keys} keys", flush=True)
 
 
-def main():
+def main(kind, variants):
     options = argparse.ArgumentParser()
     options.add_argument("--out", type=pathlib.Path, required=True)
     options.add_argument("--chrome", required=True)
@@ -123,11 +127,11 @@ def main():
     try:
         run.start_xorg(options.out)
         shared = Shared()
-        desk = Bare(options, "openbox", shared, options.out)
+        desk = kind(options, "openbox", shared, options.out)
         desk.version = version
         try:
             desk.start()
-            for variant in VARIANTS:
+            for variant in variants:
                 try:
                     desk.variant(variant)
                 except Exception as error:
@@ -145,7 +149,7 @@ def main():
 
 
 if __name__ == "__main__":
-    code = main()
+    code = main(Bare, VARIANTS)
     sys.stdout.flush()
     run.stop_xorg()
     os._exit(code)
