@@ -40,7 +40,7 @@ const MAX_CROP_SIDE: u32 = 640;
 /// Suffix of the cursor key under which a session's hover master pair lives.
 /// It is a separate pair from the click pair so a click never finds a master
 /// without the uinput slave it needs.
-const HOVER_KEY_SUFFIX: &str = ":hover";
+pub(super) const HOVER_KEY_SUFFIX: &str = ":hover";
 
 #[derive(Clone, Debug)]
 pub struct VirtualPointerHover {

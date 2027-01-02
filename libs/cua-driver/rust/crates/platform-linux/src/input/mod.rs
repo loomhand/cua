@@ -281,8 +281,32 @@ struct ClickPopups {
     removal_due: Option<Instant>,
 }
 
+thread_local! {
+    static TAKEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+struct ReleaseTaken;
+
+impl Drop for ReleaseTaken {
+    fn drop(&mut self) {
+        let taken = TAKEN.take();
+        if !taken.is_empty() {
+            mpx().forget_taken(taken);
+        }
+    }
+}
+
 impl Mpx {
+    fn forget_taken(&mut self, taken: Vec<String>) {
+        for id in taken {
+            self.forget(&id);
+        }
+    }
+
     fn mark_used(&mut self, cursor_id: &str) {
+        if self.mode.removes_on_release() && !cursor_id.ends_with(hover::HOVER_KEY_SUFFIX) {
+            TAKEN.with_borrow_mut(|taken| taken.push(cursor_id.to_owned()));
+        }
         self.last_use.insert(cursor_id.to_owned(), Instant::now());
         if let Some(popups) = self.popups.get_mut(cursor_id) {
             popups.removal_due = None;
@@ -6855,6 +6879,60 @@ mod path_tests {
         assert!(pool.popups[id].removal_due.is_none());
         pool.forget(id);
         assert!(pool.popups[id].removal_due.is_some());
+    }
+
+    fn pool_with_pair(mode: super::MasterMode, id: &str) -> super::Mpx {
+        let mut pool = super::Mpx {
+            mode,
+            ..Default::default()
+        };
+        let pair = super::ClaimedPair {
+            pointer_id: 90,
+            keyboard_id: 91,
+            pointer_name: String::new(),
+            added: false,
+        };
+        pool.attach(id, pair, None);
+        pool
+    }
+
+    #[test]
+    fn a_call_gives_its_pair_back_only_when_pairs_are_removed() {
+        use super::{MasterMode, TAKEN};
+        let id = "call-test-mode";
+        for (mode, taken) in [(MasterMode::Remove, vec![id]), (MasterMode::Pool, vec![])] {
+            let mut pool = pool_with_pair(mode, id);
+            pool.mark_used(id);
+            pool.mark_used(&super::hover::hover_key(id));
+            let noted = TAKEN.take();
+            assert_eq!(noted, taken, "{mode:?}");
+            if mode == MasterMode::Pool {
+                pool.forget_taken(noted);
+                assert!(pool.masters.contains_key(id) && pool.last_use.contains_key(id));
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_keeps_its_pair_while_its_menu_is_open_and_the_next_call_takes_it_back() {
+        use super::{MasterMode, TAKEN};
+        let id = "call-test-popup";
+        let mut pool = pool_with_pair(MasterMode::Remove, id);
+        pool.mark_used(id);
+        pool.track_click_popups(id, [0x7fff_0005]);
+        pool.forget_taken(TAKEN.take());
+        let first = pool.popups[id].removal_due;
+        assert!(first.is_some());
+        assert_eq!(pool.popup_owner(0x7fff_0005).unwrap(), id);
+
+        pool.mark_used(id);
+        assert!(pool.popups[id].removal_due.is_none());
+        assert!(pool.masters.contains_key(id));
+
+        pool.forget_taken(TAKEN.take());
+        let second = pool.popups[id].removal_due;
+        assert!(second.is_some() && second != first);
+        assert!(pool.masters.contains_key(id));
     }
 
     #[test]

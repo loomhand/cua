@@ -173,18 +173,18 @@ pooled: when a session ends or stays idle, its pair is parked and kept for the
 X server's lifetime, because removing a master device crashes every running
 Qt 6.5+ client (QTBUG-146876, #7325). With `CUA_DRIVER_RS_REMOVE_MPX_MASTERS=1`
 in the environment of `cua-driver serve`, the pairs this driver takes are
-removed when released, never pooled: each session adds a fresh pair, the pair
-is removed when the session ends or stays idle (after a popup its click opened
-has closed), and startup removes the pairs left by a driver that is gone. Only
+removed when released, never pooled: each input call adds a fresh pair, the
+pair is removed when the call ends (after a popup its click opened has
+closed), and startup removes the pairs left by a driver that is gone. Only
 the value `1` turns it on, and it is read once per process; a daemon started
 without it keeps the pooling. Choose it when a master keyboard left on the
 server costs more than the Qt crash: Chrome on X11 drops core keyboard input,
-the user's typing included, while an extra master keyboard exists. The flag
-does not shorten that time: a session's pair, and with it the Chrome loss,
-exists for the session's whole life, so a client that ends its input session
-right after each action keeps it short, and one that leaves sessions open keeps
-the pair up to the 30-minute idle timeout. That timeout also removes a pair
-whose click opened a popup that is still mapped, as before #7358.
+the user's typing included, while an extra master keyboard exists. With the
+flag that time is one input call, or as long as a popup its click opened stays
+mapped, at most 30 minutes. A call that timed out removes its pair when its
+worker stops, which can be after the reply. A background hover keeps its pair
+until the session's next pointer or key input, the end of the session, or 30
+minutes idle.
 
 ## Hover in the background (X11)
 

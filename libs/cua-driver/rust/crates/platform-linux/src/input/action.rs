@@ -300,7 +300,10 @@ impl Action {
     ) -> std::result::Result<Result<T>, tokio::task::JoinError> {
         let budget = budget.min(self.deadline.saturating_duration_since(Instant::now()));
         let action = self.clone();
-        let worker = move || action.watch.run(|| f(Request::new(&action)));
+        let worker = move || {
+            let _release = super::ReleaseTaken;
+            action.watch.run(|| f(Request::new(&action)))
+        };
         match tokio::time::timeout(budget, tokio::task::spawn_blocking(worker)).await {
             Ok(joined) => joined,
             Err(_elapsed) => {
@@ -685,6 +688,98 @@ mod tests {
             *events.lock().unwrap(),
             ["call 1 released its press", "call 2 pressed"]
         );
+    }
+
+    async fn released(id: &str) -> bool {
+        for _ in 0..100 {
+            if !super::super::mpx().last_use.contains_key(id) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    fn take_pair(id: &str) {
+        drop(super::super::mpx_op_guard(id));
+        super::super::TAKEN.with_borrow_mut(|taken| *taken = vec![id.to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn a_worker_gives_its_pair_back_when_it_ends_or_fails_or_panics() {
+        let limit = Duration::from_secs(60);
+        for id in ["worker-test-ok", "worker-test-error", "worker-test-panic"] {
+            let _ = spawn_blocking_bounded("test input", limit, move |_| {
+                take_pair(id);
+                assert!(super::super::mpx().last_use.contains_key(id));
+                assert_ne!(id, "worker-test-panic");
+                anyhow::ensure!(id == "worker-test-ok");
+                Ok(())
+            })
+            .await;
+            assert!(!super::super::mpx().last_use.contains_key(id), "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_keeps_its_pair_when_pairs_are_pooled() {
+        let id = "worker-test-pooled";
+        super::super::mpx().mode = super::super::MasterMode::Pool;
+        spawn_blocking_bounded("test input", Duration::from_secs(60), move |_| {
+            drop(super::super::mpx_op_guard(id));
+            Ok(())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(super::super::mpx().last_use.contains_key(id));
+        super::super::forget_master_pointer(id);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_next_call_starts_only_after_a_timed_out_worker_gave_its_pair_back() {
+        use cua_driver_core::lanes::DesktopCall;
+        let id = "worker-test-next-call";
+        let first = DesktopCall::acquire()
+            .await
+            .unwrap()
+            .scope(spawn_blocking_bounded(
+                "call 1",
+                Duration::from_millis(50),
+                move |_| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    take_pair(id);
+                    std::thread::sleep(Duration::from_millis(100));
+                    assert!(super::super::mpx().last_use.contains_key(id));
+                    Ok(())
+                },
+            ))
+            .await
+            .unwrap();
+        assert!(first.is_err());
+        let _next = DesktopCall::acquire().await.unwrap();
+        assert!(!super::super::mpx().last_use.contains_key(id));
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_takes_its_pair_after_the_call_ended_gives_it_back() {
+        for (id, budget) in [
+            ("worker-test-timeout", Duration::from_millis(50)),
+            ("worker-test-cancel", Duration::from_secs(60)),
+        ] {
+            let (ended, call_ended) = std::sync::mpsc::channel::<()>();
+            let (took, pair_taken) = tokio::sync::oneshot::channel();
+            let call = spawn_blocking_bounded("test input", budget, move |_| {
+                let _ = call_ended.recv();
+                take_pair(id);
+                let _ = took.send(super::super::mpx().last_use.contains_key(id));
+                Ok(())
+            });
+            let _ = tokio::time::timeout(Duration::from_millis(500), call).await;
+            drop(ended);
+            assert!(pair_taken.await.unwrap(), "{id}");
+            assert!(released(id).await, "{id}");
+        }
     }
 
     #[test]
