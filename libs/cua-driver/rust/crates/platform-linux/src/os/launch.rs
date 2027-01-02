@@ -453,7 +453,7 @@ fn await_owner(
 
 /// Whether `pid` descends from `ancestor`, as `soffice.bin` does from the
 /// `oosplash` launcher that stays alive while it draws the window.
-fn descends_from(pid: u32, ancestor: u32) -> bool {
+pub(crate) fn descends_from(pid: u32, ancestor: u32) -> bool {
     let parent =
         |pid: &u32| Some(read_process_stat(*pid).ok()??.parent).filter(|parent| *parent > 0);
     std::iter::successors(parent(&pid), parent)

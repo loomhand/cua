@@ -32,6 +32,7 @@ use atspi_connection::AccessibilityConnection;
 use futures_util::StreamExt;
 
 use super::{AtspiIdentity, AtspiNode};
+use crate::os::launch::descends_from;
 use crate::session_bus::{runtime, Signals};
 use crate::snapshot_queries::ReadAhead;
 use crate::type_text_readback::{
@@ -310,6 +311,43 @@ async fn connect_accessibility_bus(
 /// `AT_SPI_BUS_ADDRESS` as libatspi reads it: an empty value is unset.
 fn session_accessibility_bus(environment: Option<String>) -> Option<String> {
     environment.filter(|address| !address.is_empty())
+}
+
+#[cfg(test)]
+mod process_name_fallback_tests {
+    use super::relative_with_name;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+
+    fn launcher() -> (Child, u32) {
+        let mut shell = Command::new("sh")
+            .args(["-c", "sh -c 'echo $$; read -r line; :'; :"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut forked = String::new();
+        BufReader::new(shell.stdout.take().unwrap())
+            .read_line(&mut forked)
+            .unwrap();
+        (shell, forked.trim().parse().unwrap())
+    }
+
+    #[test]
+    fn only_a_relative_with_the_same_name_stands_in_for_a_process() {
+        let (mut launched, forked) = launcher();
+        let (mut stray, _) = launcher();
+        let (pid, other) = (launched.id(), stray.id());
+        assert!(relative_with_name(pid, forked, "sh"));
+        assert!(relative_with_name(forked, pid, "sh"));
+        assert!(!relative_with_name(pid, other, "sh"));
+        assert!(!relative_with_name(forked, other, "sh"));
+        assert!(!relative_with_name(pid, forked, "python3"));
+        for shell in [&mut launched, &mut stray] {
+            drop(shell.stdin.take());
+            shell.wait().unwrap();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1518,6 +1556,11 @@ fn process_name(pid: u32) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn relative_with_name(pid: u32, other: u32, name: &str) -> bool {
+    process_name(other).as_deref() == Some(name)
+        && (descends_from(other, pid) || descends_from(pid, other))
+}
+
 async fn resolve_app_for_pid<'a>(
     conn: &'a AccessibilityConnection,
     pid: u32,
@@ -1653,14 +1696,14 @@ async fn resolve_application<'a>(
             // Exact-pid match failed. Fall back to matching by process
             // executable name across every OTHER AT-SPI-registered
             // application; accept it only when exactly one candidate shares
-            // the target's process name, so an ambiguous match still
-            // refuses rather than guessing.
+            // the target's process name and is its ancestor or descendant, so
+            // an ambiguous match still refuses rather than guessing.
             let Some(target_name) = process_name(pid) else {
                 return Ok(None);
             };
             let mut name_matches: Vec<(atspi::ObjectRefOwned, u32)> = Vec::new();
             for (child, cpid) in other_apps {
-                if process_name(cpid).as_deref() == Some(target_name.as_str()) {
+                if relative_with_name(pid, cpid, &target_name) {
                     name_matches.push((child, cpid));
                 }
             }
