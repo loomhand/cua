@@ -1,0 +1,76 @@
+# loomhand fork: temporary, measures who has the front and who gets the user's keys during and after background calls.
+name: "Fork: User keys cell"
+
+on:
+  push:
+    branches: ["ci/sync-v0.92.2-pairs"]
+
+permissions:
+  contents: read
+
+env:
+  CUA_DRIVER_RS_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY: "0"
+  DO_NOT_TRACK: "1"
+  CARGO_NET_RETRY: "10"
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pairs:
+    name: pairs without a driver (${{ matrix.chrome }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - chrome: google-chrome
+            least: 0
+          - chrome: google-chrome-beta
+            least: 160
+          - chrome: google-chrome-unstable
+            least: 160
+    env:
+      CHROME: ${{ matrix.chrome }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xserver-xorg-core xserver-xorg-video-dummy xserver-xorg-input-libinput openbox dbus-x11 python3-xlib
+      - name: Chrome from Google's apt repository
+        if: ${{ matrix.least > 0 }}
+        run: |
+          sudo find /etc/apt/sources.list.d -name 'google-chrome*' -delete
+          curl -fsSL --retry 3 https://dl.google.com/linux/linux_signing_key.pub | sudo gpg --dearmor -o /usr/share/keyrings/cell-google.gpg
+          echo "deb [arch=amd64 signed-by=/usr/share/keyrings/cell-google.gpg] https://dl.google.com/linux/chrome/deb/ stable main" | sudo tee /etc/apt/sources.list.d/cell-google.list
+          sudo apt-get update -qq -o Dir::Etc::sourcelist=sources.list.d/cell-google.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+          apt-cache policy "$CHROME"
+          sudo apt-get install -y -qq "$CHROME"
+      - name: Open uinput
+        run: |
+          sudo modprobe uinput || true
+          sudo chmod a+rw /dev/uinput || true
+          ls -l /dev/uinput || true
+      - name: Pairs without a driver
+        timeout-minutes: 54
+        env:
+          DISPLAY: ":77"
+          XDG_SESSION_TYPE: x11
+          LEAST: ${{ matrix.least }}
+        run: dbus-run-session -- /usr/bin/python3 -I keys-cell/bare.py --out "$RUNNER_TEMP/keys" --minutes 46 --chrome "$CHROME" --least "$LEAST"
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: pairs-logs-${{ matrix.chrome }}
+          path: |
+            ${{ runner.temp }}/keys/*.err
+            ${{ runner.temp }}/keys/*/*.err
+            ${{ runner.temp }}/keys/*/*.jsonl
