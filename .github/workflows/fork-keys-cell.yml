@@ -1,0 +1,72 @@
+# loomhand fork: temporary, counts the user's keys that Chrome gets between two calls of one open driver session.
+name: "Fork: User keys cell"
+
+on:
+  push:
+    branches: ["ci/sync-v0.92.2-keys"]
+
+permissions:
+  contents: read
+
+env:
+  CUA_DRIVER_RS_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY: "0"
+  DO_NOT_TRACK: "1"
+  CARGO_NET_RETRY: "10"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  keys:
+    name: keys (${{ matrix.arm }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: base
+            ref: "b16e262318b7d7592240c6a8a42981916a199765"
+            crates: "7efb5e658a947d5dc04463fb4e1627040b64c7b5"
+          - arm: fix
+            ref: "10a64738c81e94a0bca802cb43e27c5f6be264d5"
+            crates: "d5190662ab95a80b64ac89bfe2f8357dda67bcc7"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+          path: src
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang pkg-config libdbus-1-dev libei-dev libxkbcommon-dev libx11-dev libxi-dev libxtst-dev libxext-dev libwayland-dev \
+            xserver-xorg-core xserver-xorg-video-dummy xserver-xorg-input-libinput openbox dbus-x11 at-spi2-core \
+            python3-gi gir1.2-gtk-3.0 python3-xlib
+      - name: Build the driver
+        working-directory: src/libs/cua-driver/rust
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD:libs/cua-driver/rust/crates)" = "${{ matrix.crates }}"
+          cargo build --locked -p cua-driver
+      - name: Open uinput
+        run: |
+          sudo modprobe uinput || true
+          sudo chmod a+rw /dev/uinput || true
+          ls -l /dev/uinput || true
+      - name: User keys cell
+        timeout-minutes: 20
+        env:
+          DISPLAY: ":77"
+          XDG_SESSION_TYPE: x11
+        run: |
+          dbus-run-session -- /usr/bin/python3 -I keys-cell/run.py --arm "${{ matrix.arm }}" \
+            --driver "$PWD/src/libs/cua-driver/rust/target/debug/cua-driver"
