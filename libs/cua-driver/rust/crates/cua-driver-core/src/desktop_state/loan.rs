@@ -366,6 +366,14 @@ impl Loan {
         }
     }
 
+    fn activates_target(&self, w: Window) -> bool {
+        cfg!(target_os = "linux")
+            && self.mode == Mode::Background
+            && self.phase == Phase::Holding
+            && self.busy
+            && (w == Window::default() || (w.id != 0 && self.target.matches_notice(w)))
+    }
+
     fn observe_held(&mut self, event: Event, epoch: u64) {
         let (target, prior) = (self.target, self.prior);
         // A missing PID cannot hide a menu or modal on the guarded
@@ -390,6 +398,7 @@ impl Loan {
             // A cleared selection, an unassigned modal/menu or a changed
             // surface needs another native proof before input. A later
             // focus notification cannot repair this ticket.
+            Event::Focus(w) if self.activates_target(w) => {}
             Event::Focus(w) if w == Window::default() => return,
             Event::Modal(w) | Event::Menu(w, true) if w.pid == 0 => return,
             Event::Configure(w) if w.id == target.id => return,
@@ -1408,6 +1417,46 @@ mod tests {
             held.observe(Event::Focus(TARGET), 2);
             assert!(held.owner.stopped.get().is_some(), "{event:?}");
             assert_eq!(held.phase, Phase::Draining);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_background_action_that_activates_its_target_keeps_its_loan() {
+        let held = |busy| Loan {
+            mode: Mode::Background,
+            busy,
+            ..loan(Instant::now())
+        };
+        let mut acting = held(true);
+        for (at, focus) in [TARGET, Window::default(), TARGET, PRIOR]
+            .into_iter()
+            .enumerate()
+        {
+            acting.observe(Event::Focus(focus), at as u64 + 1);
+        }
+        assert_eq!((acting.phase, acting.ticket), (Phase::Holding, 4));
+        assert_eq!(acting.owner.stopped.get(), None);
+        acting.revoke("request interrupted");
+        acting.observe(Event::Focus(TARGET), 5);
+        assert_eq!((acting.phase, acting.ticket), (Phase::Draining, 4));
+        assert_eq!(acting.owner.stopped.get(), Some(&"request interrupted"));
+
+        let sibling = Window { id: 90, ..TARGET };
+        let third = Window { id: 91, pid: 92 };
+        for (busy, focus) in [(true, sibling), (true, third), (false, TARGET)] {
+            let mut ended = held(busy);
+            ended.observe(Event::Focus(focus), 1);
+            assert_eq!(ended.owner.stopped.get(), Some(&FOCUS_MOVED), "{focus:?}");
+        }
+        for event in [
+            Event::Modal(TARGET),
+            Event::Menu(TARGET, true),
+            Event::Close(TARGET),
+        ] {
+            let mut ended = held(true);
+            ended.observe(event, 1);
+            assert_eq!(ended.release, Release::Interrupted, "{event:?}");
         }
     }
 
