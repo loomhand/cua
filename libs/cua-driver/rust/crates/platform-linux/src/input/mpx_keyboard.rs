@@ -695,6 +695,9 @@ fn deliver(
             );
         }
 
+        if steps.len() > UNCONFIRMED_STEPS {
+            handback::hand_back_early();
+        }
         let mut confirm_at = confirm_points(steps);
         for &boundary in boundaries {
             if boundary + 1 < steps.len() {
