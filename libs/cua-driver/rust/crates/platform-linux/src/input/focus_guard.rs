@@ -787,6 +787,15 @@ impl FocusNative for X {
         self.owner_pid(xid(window)?)
     }
 
+    fn within(&self, window: u64, target: u64) -> bool {
+        let (Some(window), Some(target)) = (xid(window), xid(target)) else {
+            return false;
+        };
+        std::iter::successors(Some(window), |w| self.parent(*w))
+            .take(OWNER_WALK_LIMIT)
+            .any(|w| w == target)
+    }
+
     fn popup_pid(&self, popup: u64) -> Option<u32> {
         self.window_pid(xid(popup)?)
     }

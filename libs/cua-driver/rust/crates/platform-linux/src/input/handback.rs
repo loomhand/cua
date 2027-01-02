@@ -51,6 +51,7 @@ pub trait FocusNative: Sized {
     /// The window the window manager records as active, even when it is gone.
     fn active(&self) -> Option<u64>;
     fn owner(&self, window: u64) -> Option<u32>;
+    fn within(&self, window: u64, target: u64) -> bool;
     /// The pid a popup states for itself, without walking to its owner.
     fn popup_pid(&self, popup: u64) -> Option<u32>;
     fn viewable(&self, window: u64) -> bool;
@@ -96,6 +97,7 @@ pub enum Owed {
     /// A background action: undo an intrusion, but leave a window the target
     /// application opened over its own focus.
     Intrusion,
+    Front(u64),
     /// A foreground action: exactly the focus it borrowed.
     Exact,
 }
@@ -120,7 +122,7 @@ pub fn restore<S: SavedFocus>(
         return FocusGuardReport::default();
     }
     let prior_owner = known(prior.pid);
-    let intrusion = owed == Owed::Intrusion;
+    let intrusion = owed != Owed::Exact;
     let mut report = FocusGuardReport::default();
     let mut changes = saved.changes(native, !intrusion);
     let mut opened = saved.new_windows(native);
@@ -165,7 +167,9 @@ pub fn restore<S: SavedFocus>(
 
     let owner = focused.and_then(|w| native.owner(w));
     let record_only = saved.record_only(native);
-    if !record_only && user_switched(saved, native, owner, owed) {
+    let target_in_front =
+        focused.is_some_and(|w| matches!(owed, Owed::Front(target) if native.within(w, target)));
+    if !record_only && !target_in_front && user_switched(saved, native, owner, owed) {
         report.user_selection = true;
         return report;
     }
@@ -250,7 +254,7 @@ fn user_switched<S: SavedFocus>(
     if current.is_none() || current == known(saved.prior().pid) {
         return false;
     }
-    let background = owed == Owed::Intrusion;
+    let background = owed != Owed::Exact;
     let since = match background {
         true => Some(saved.captured()),
         false => desktop().last_foreground_input(),
@@ -461,7 +465,10 @@ pub fn guard_background<S: SavedFocus + Send + Sync + 'static, T>(
     })?;
     restore_after(
         || worker.run(body),
-        || restore(&*saved, native, target_pid, Owed::Intrusion, until, || true),
+        || {
+            let owed = Owed::Front(target.id);
+            restore(&*saved, native, target_pid, owed, until, || true)
+        },
     )
 }
 
@@ -500,6 +507,7 @@ mod tests {
         windows: Vec<(u64, u32, &'static str)>,
         focused: Cell<u64>,
         popups: Vec<(u64, Option<u32>)>,
+        parts: Vec<(u64, u64)>,
         dialog_of: Vec<(u64, u64)>,
         own_dialogs: Vec<u64>,
         idle: Option<Duration>,
@@ -520,6 +528,9 @@ mod tests {
                 .iter()
                 .find(|w| w.0 == window)
                 .and_then(|w| known(w.1))
+        }
+        fn within(&self, window: u64, target: u64) -> bool {
+            window == target || self.parts.contains(&(window, target))
         }
         fn popup_pid(&self, popup: u64) -> Option<u32> {
             self.popups.iter().find(|p| p.0 == popup)?.1
@@ -714,6 +725,25 @@ mod tests {
         });
         assert_eq!(report.outcome(), Some("user_selection"));
         assert!(saved.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_target_the_action_brought_to_the_front_goes_back_after_input() {
+        for (focused, outcome, asked) in [
+            (2, "restored", 1),
+            (4, "restored", 1),
+            (5, "user_selection", 0),
+            (6, "user_selection", 0),
+        ] {
+            let (saved, mut desk) = (saved(3), desk(3, focused));
+            desk.windows
+                .extend([(4, 7, "Part"), (5, 7, "Sibling"), (6, 8, "Third")]);
+            desk.parts.push((4, 2));
+            desk.idle = Some(Duration::ZERO);
+            let report = restore(&saved, &desk, Some(7), Owed::Front(2), None, || true);
+            assert_eq!(report.outcome(), Some(outcome), "{focused}");
+            assert_eq!(saved.asked.borrow().len(), asked, "{focused}");
+        }
     }
 
     #[test]
