@@ -111,6 +111,7 @@ pub(crate) fn build_registry_with_provider_and_overlay(
         crate::input::forget_master_pointer(id);
         crate::wayland::agent_seat::end_session(id);
     });
+    r.retain_runtime_cleanup(crate::input::finish_removals);
     let prefix = r.runtime_session_key("");
     r.retain_runtime_cleanup(move || crate::wayland::agent_seat::end_runtime(&prefix));
     r.register_health(Arc::new(crate::health_report::LinuxHealthProvider));

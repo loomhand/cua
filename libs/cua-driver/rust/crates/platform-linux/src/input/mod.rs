@@ -263,7 +263,9 @@ fn mpx() -> MpxGuard {
 /// Pairs are pooled unless [`REMOVE_MASTERS_ENV`] is `1`; see [`Mpx::release`].
 const MPX_IDLE_TTL: Duration = Duration::from_secs(1800);
 const MPX_IDLE_REAPER_PERIOD: Duration = Duration::from_secs(60);
-const MPX_POPUP_QUIET: Duration = Duration::from_millis(250);
+const MPX_QUIET: Duration = Duration::from_millis(500);
+const MPX_ANSWER_LIMIT: Duration = Duration::from_secs(60);
+const MPX_EXIT_WAIT: Duration = Duration::from_secs(1);
 const REMOVE_MASTERS_ENV: &str = "CUA_DRIVER_RS_REMOVE_MPX_MASTERS";
 // evdev 0.12.2 asserts `name.len() + 1 < UINPUT_MAX_NAME_SIZE` while building
 // a device. Linux defines UINPUT_MAX_NAME_SIZE as 80, leaving 78 usable bytes.
@@ -278,6 +280,7 @@ struct UinputUnavailable {
 #[derive(Default)]
 struct ClickPopups {
     windows: Vec<u64>,
+    target: u64,
     removal_due: Option<Instant>,
 }
 
@@ -304,8 +307,12 @@ impl Mpx {
     }
 
     fn mark_used(&mut self, cursor_id: &str) {
-        if self.mode.removes_on_release() && !cursor_id.ends_with(hover::HOVER_KEY_SUFFIX) {
-            TAKEN.with_borrow_mut(|taken| taken.push(cursor_id.to_owned()));
+        if self.mode.removes_on_release() {
+            let target = cua_driver_core::desktop_state::Dispatch::current().target();
+            self.popups.entry(cursor_id.to_owned()).or_default().target = target.id;
+            if !cursor_id.ends_with(hover::HOVER_KEY_SUFFIX) {
+                TAKEN.with_borrow_mut(|taken| taken.push(cursor_id.to_owned()));
+            }
         }
         self.last_use.insert(cursor_id.to_owned(), Instant::now());
         if let Some(popups) = self.popups.get_mut(cursor_id) {
@@ -333,6 +340,11 @@ impl Mpx {
             .find(|(id, popups)| popups.windows.contains(&window) && self.masters.contains_key(*id))
             .map(|(id, _)| id.clone())
             .ok_or_else(|| PopupOwnerGone.into())
+    }
+
+    fn awaiting_removal(&self, cursor_id: &str, remove_by: Instant) -> Option<(Vec<u64>, u64)> {
+        let popups = self.popups.get(cursor_id)?;
+        (popups.removal_due == Some(remove_by)).then(|| (popups.windows.clone(), popups.target))
     }
 
     fn pointer(&mut self, cursor_id: &str) -> Result<&mut VirtualDevice> {
@@ -840,9 +852,10 @@ impl Mpx {
         if !cursor_id.ends_with(":hover") {
             self.forget(&hover::hover_key(cursor_id));
         }
+        let removes = self.mode.removes_on_release() && self.masters.contains_key(cursor_id);
         match self.popups.get_mut(cursor_id) {
             Some(popups) if popups.removal_due.is_some() => {}
-            Some(popups) if !popups.windows.is_empty() => {
+            Some(popups) if removes || !popups.windows.is_empty() => {
                 let remove_by = self
                     .last_use
                     .get(cursor_id)
@@ -866,6 +879,25 @@ pub fn forget_master_pointer(cursor_id: &str) {
     mpx().forget(cursor_id);
 }
 
+pub(crate) fn finish_removals() {
+    let end = Instant::now() + MPX_EXIT_WAIT;
+    let due = |popups: &ClickPopups| popups.removal_due.is_some();
+    while Instant::now() < end && mpx().popups.values().any(due) {
+        sleep(Duration::from_millis(20));
+    }
+}
+
+fn awaits_answer(remove_by: Instant, answers: impl FnOnce() -> bool) -> bool {
+    Instant::now() + (MPX_IDLE_TTL - MPX_ANSWER_LIMIT) < remove_by && !answers()
+}
+
+fn target_answers(target: u64) -> bool {
+    target == 0
+        || RustConnection::connect(None).is_ok_and(|(conn, _)| {
+            sync_client(&conn, Window::try_from(target).ok()) != ClientSync::Unanswered
+        })
+}
+
 fn popups_mapped(windows: &[u64]) -> Option<bool> {
     let (conn, _) = RustConnection::connect(None).ok()?;
     let mut mapped = false;
@@ -882,7 +914,7 @@ fn popups_mapped(windows: &[u64]) -> Option<bool> {
 fn popup_wait_over(mapped: Option<bool>, quiet: &mut Option<Instant>, remove_by: Instant) -> bool {
     let now = Instant::now();
     *quiet = (mapped == Some(false)).then(|| quiet.unwrap_or(now));
-    quiet.is_some_and(|since| now - since >= MPX_POPUP_QUIET) || now >= remove_by
+    quiet.is_some_and(|since| now - since >= MPX_QUIET) || now >= remove_by
 }
 
 fn spawn_popup_waiter(cursor_id: String, remove_by: Instant) -> Result<()> {
@@ -892,15 +924,17 @@ fn spawn_popup_waiter(cursor_id: String, remove_by: Instant) -> Result<()> {
             let mut quiet = None;
             loop {
                 sleep(Duration::from_millis(100));
-                let mut pool = mpx();
-                let Some(popups) = pool.popups.get(&cursor_id) else {
+                let Some((windows, target)) = mpx().awaiting_removal(&cursor_id, remove_by) else {
                     return;
                 };
-                if popups.removal_due != Some(remove_by) {
+                let busy = popups_mapped(&windows)
+                    .map(|mapped| mapped || awaits_answer(remove_by, || target_answers(target)));
+                if popup_wait_over(busy, &mut quiet, remove_by) {
+                    let mut pool = mpx();
+                    if pool.awaiting_removal(&cursor_id, remove_by).is_some() {
+                        pool.release(&cursor_id);
+                    }
                     return;
-                }
-                if popup_wait_over(popups_mapped(&popups.windows), &mut quiet, remove_by) {
-                    return pool.release(&cursor_id);
                 }
             }
         })?;
@@ -6914,6 +6948,31 @@ mod path_tests {
     }
 
     #[test]
+    fn a_pair_to_remove_waits_for_the_quiet_time_and_the_next_call_takes_it_back() {
+        use super::{MasterMode, TAKEN};
+        let id = "call-test-quiet";
+        for end_session in [false, true] {
+            let mut pool = pool_with_pair(MasterMode::Remove, id);
+            pool.mark_used(id);
+            let taken = TAKEN.take();
+            pool.forget_taken(taken);
+            let due = pool.popups[id].removal_due.unwrap();
+            assert!(pool.masters.contains_key(id) && !pool.last_use.contains_key(id));
+            if end_session {
+                pool.forget(id);
+                assert!(pool.awaiting_removal(id, due).is_some());
+                pool.release(id);
+                assert!(pool.masters.is_empty() && pool.popups.is_empty());
+            } else {
+                pool.mark_used(id);
+                TAKEN.take();
+                assert!(pool.awaiting_removal(id, due).is_none());
+                assert!(pool.masters.contains_key(id));
+            }
+        }
+    }
+
+    #[test]
     fn a_call_keeps_its_pair_while_its_menu_is_open_and_the_next_call_takes_it_back() {
         use super::{MasterMode, TAKEN};
         let id = "call-test-popup";
@@ -6936,11 +6995,26 @@ mod path_tests {
     }
 
     #[test]
+    fn a_target_that_does_not_answer_holds_the_pair_for_a_minute_after_the_last_input() {
+        use super::{awaits_answer, MPX_ANSWER_LIMIT, MPX_IDLE_TTL};
+        let margin = std::time::Duration::from_secs(5);
+        let last_input = std::time::Instant::now();
+        let remove_by = last_input + MPX_IDLE_TTL;
+        assert!(awaits_answer(remove_by, || false));
+        assert!(!awaits_answer(remove_by, || true));
+        assert!(awaits_answer(
+            remove_by - (MPX_ANSWER_LIMIT - margin),
+            || false
+        ));
+        assert!(!awaits_answer(remove_by - MPX_ANSWER_LIMIT, || false));
+    }
+
+    #[test]
     fn a_popup_that_remaps_during_the_quiet_wait_holds_the_master_until_the_deadline() {
-        use super::{popup_wait_over, MPX_POPUP_QUIET};
+        use super::{popup_wait_over, MPX_QUIET};
         let now = std::time::Instant::now();
         let deadline = now + std::time::Duration::from_secs(60);
-        let quiet_elapsed = Some(now - MPX_POPUP_QUIET * 2);
+        let quiet_elapsed = Some(now - MPX_QUIET * 2);
         let mut quiet = quiet_elapsed;
         assert!(!popup_wait_over(Some(true), &mut quiet, deadline));
         assert_eq!(quiet, None);
