@@ -1,0 +1,142 @@
+# loomhand fork: temporary, counts the user's keys that Chrome gets between two calls of one open driver session.
+name: "Fork: User keys cell"
+
+on:
+  push:
+    branches: ["ci/sync-v0.92.2-keys3"]
+
+permissions:
+  contents: read
+
+env:
+  CUA_DRIVER_RS_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY_ENABLED: "false"
+  CUA_TELEMETRY: "0"
+  DO_NOT_TRACK: "1"
+  CARGO_NET_RETRY: "10"
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: build (${{ matrix.arm }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      matrix:
+        include:
+          - arm: base
+            ref: "b16e262318b7d7592240c6a8a42981916a199765"
+            crates: "7efb5e658a947d5dc04463fb4e1627040b64c7b5"
+          - arm: fix
+            ref: "10a64738c81e94a0bca802cb43e27c5f6be264d5"
+            crates: "d5190662ab95a80b64ac89bfe2f8357dda67bcc7"
+          - arm: fix-double
+            ref: "a9eea18ea5dee2f1daea7eb98829f90f5ba57b27"
+            crates: "f69afeae5f9ab16513e0c19d4cd7e114ea3a9434"
+            test: a_click_goes_on_when_its_first_press_activates_the_target
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang pkg-config libdbus-1-dev libei-dev libxkbcommon-dev libx11-dev libxi-dev libxtst-dev libxext-dev libwayland-dev
+      - name: Build the driver as the release does
+        working-directory: libs/cua-driver/rust
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD:libs/cua-driver/rust/crates)" = "${{ matrix.crates }}"
+          cargo build --locked -p cua-driver --release --features cua-driver/portal-input,cua-driver/portal-capture
+          sha256sum target/release/cua-driver
+      - name: Test of the commit
+        if: ${{ matrix.test }}
+        working-directory: libs/cua-driver/rust
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          TEST: ${{ matrix.test }}
+        run: |
+          cargo test --locked -p platform-linux --lib "$TEST" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          grep '^test result:' "$RUNNER_TEMP/test.log"
+          grep -q '^test result: ok\. 1 passed; 0 failed' "$RUNNER_TEMP/test.log"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: driver-${{ matrix.arm }}
+          path: libs/cua-driver/rust/target/release/cua-driver
+          if-no-files-found: error
+
+  keys:
+    name: keys
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: driver-*
+          path: drivers
+      - name: Released drivers
+        env:
+          RELEASES: https://github.com/loomhand/cua/releases/download
+        run: |
+          fetch() {
+            local arm="$1" tag="$2" sum="$3" archive="cua-driver-$2-linux-x86_64.tar.gz"
+            mkdir -p "released/$arm" "drivers/driver-$arm"
+            (
+              cd "released/$arm"
+              curl -fsSL --retry 3 --retry-connrefused -O "$RELEASES/$tag/$archive" -O "$RELEASES/$tag/SHA256SUMS"
+              awk -v name="$archive" '$2 == name || $2 == "*" name' SHA256SUMS > published
+              test "$(wc -l < published)" -eq 1
+              sha256sum -c published
+              echo "$sum  $archive" | sha256sum -c -
+            )
+            tar -xzf "released/$arm/$archive" --strip-components=1 -C "drivers/driver-$arm"
+          }
+          fetch old v0.79.3-loomhand.1 72350901c76b7b4b4ca4622c71fabb2cd0932086daf78cc0237fec999a80ca22
+          fetch released v0.87.0-loomhand.1 65f3d941d2ed06ecf4f7482d94249664a1b6727ba7266e50c22b426a9406f30e
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xserver-xorg-core xserver-xorg-video-dummy xserver-xorg-input-libinput openbox xfwm4 xfconf dbus-x11 at-spi2-core \
+            libxkbcommon0 libei1 python3-gi gir1.2-gtk-3.0 python3-xlib
+          dpkg-query -W openbox xfwm4 libgtk-3-0t64 xserver-xorg-core
+      - name: Drivers
+        run: |
+          chmod a+x drivers/*/cua-driver
+          for arm in old released base fix fix-double; do
+            sha256sum "drivers/driver-$arm/cua-driver"
+            "drivers/driver-$arm/cua-driver" --version
+          done
+      - name: Open uinput
+        run: |
+          sudo modprobe uinput || true
+          sudo chmod a+rw /dev/uinput || true
+          ls -l /dev/uinput || true
+      - name: User keys cell
+        timeout-minutes: 54
+        env:
+          DISPLAY: ":77"
+          XDG_SESSION_TYPE: x11
+        run: |
+          dbus-run-session -- /usr/bin/python3 -I keys-cell/run.py --out "$RUNNER_TEMP/keys" --minutes 46 \
+            --driver "old=$PWD/drivers/driver-old/cua-driver" \
+            --driver "released=$PWD/drivers/driver-released/cua-driver" \
+            --driver "base=$PWD/drivers/driver-base/cua-driver" \
+            --driver "fix=$PWD/drivers/driver-fix/cua-driver" \
+            --driver "fix+double=$PWD/drivers/driver-fix-double/cua-driver"
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: keys-logs
+          path: |
+            ${{ runner.temp }}/keys/*.err
+            ${{ runner.temp }}/keys/*/*.err
+            ${{ runner.temp }}/keys/*/*.jsonl

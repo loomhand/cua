@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>keys-chrome</title>
+<p>keys</p>
+<script>
+let sending = Promise.resolve();
+const note = (body) => {
+  sending = sending.then(() => fetch("/note", { method: "POST", body: JSON.stringify(body) }));
+};
+addEventListener("keydown", (v) => note({ e: "key", key: v.key, repeat: v.repeat, trusted: v.isTrusted }));
+addEventListener("focus", () => note({ e: "focus" }));
+addEventListener("blur", () => note({ e: "blur" }));
+note({ e: "ready" });
+</script>
