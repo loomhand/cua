@@ -1612,6 +1612,19 @@ mod tests {
     }
 
     #[test]
+    fn a_send_the_field_showed_no_change_for_is_not_retried_from_zero() {
+        let typed = Typed::new(Via::Keys, (false, Some(0)));
+        let refused = outcome(false, false, typed).unwrap_err();
+        let fault = refused.fault().unwrap();
+        assert_eq!(fault.reason, Some("type_text_incomplete"));
+        assert_eq!(fault.effect, cua_driver_core::os::Effect::Uncertain);
+        assert!(fault.escalation.is_none());
+        let said = refused.to_string();
+        assert!(said.contains("read the target again before you repeat it"));
+        assert!(!said.contains("retry"), "{said}");
+    }
+
+    #[test]
     fn a_kitty_insert_lands_only_when_its_line_changed_to_hold_the_text() {
         for (before, after, landed) in [
             (Some("$ "), Some("$ ls"), true),
