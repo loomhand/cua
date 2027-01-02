@@ -15,7 +15,7 @@ pub(crate) mod element;
 mod frame;
 mod hover;
 mod key;
-mod launch;
+pub(crate) mod launch;
 mod menu;
 pub(crate) mod observe;
 mod parallel_drag;
