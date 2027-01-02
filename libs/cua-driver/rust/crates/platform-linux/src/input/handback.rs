@@ -169,7 +169,7 @@ pub fn restore<S: SavedFocus>(
     let owner = focused.and_then(|w| native.owner(w));
     let record_only = saved.record_only(native);
     let target_in_front = |now: Option<u64>| {
-        now.is_some_and(|w| matches!(owed, Owed::Front(target) if native.within(w, target)))
+        now.is_some_and(|w| matches!(owed, Owed::Front(target) if w == target))
     };
     if !record_only && !target_in_front(focused) && user_switched(saved, native, owner, owed) {
         report.user_selection = true;
@@ -219,7 +219,7 @@ pub fn restore<S: SavedFocus>(
         return report;
     }
     let mut asked = saved.reassert(native, record_only);
-    if record_only {
+    if asked && record_only {
         let taken = || saved.input_moved(native) && target_in_front(native.focused());
         if desktop().confirm(Instant::now() + REFUSAL_LIMIT, taken) {
             asked = saved.reassert(native, false);
