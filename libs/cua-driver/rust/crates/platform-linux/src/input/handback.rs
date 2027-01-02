@@ -26,6 +26,7 @@
 use super::focus_report::{FocusGuardReport, SameAppWindow};
 use anyhow::{bail, ensure, Result};
 use cua_driver_core::desktop_state::{desktop, Dispatch, Mode, OnDialog, Release, Window, Worker};
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,9 +38,29 @@ const MENU_GUARD: Duration = Duration::from_millis(220);
 pub const MAPPING_GUARD: Duration = Duration::from_millis(900);
 /// How long a focus or stacking request may take to read back.
 pub const RESTORE_LIMIT: Duration = Duration::from_millis(100);
+const ACTIVATION_LIMIT: Duration = Duration::from_millis(30);
 /// Fallback poll interval while waiting for an async launcher to map its
 /// window or move focus. The desktop event stream wakes the wait earlier.
 const ASYNC_WAIT_POLL: Duration = Duration::from_millis(25);
+
+thread_local! {
+    static EARLY: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+struct EarlyHandback;
+
+impl EarlyHandback {
+    fn offer(give: impl FnOnce() + 'static) -> Self {
+        EARLY.set(Some(Box::new(give)));
+        Self
+    }
+}
+
+impl Drop for EarlyHandback {
+    fn drop(&mut self) {
+        EARLY.take();
+    }
+}
 
 /// The live window system. Every method is one native read.
 pub trait FocusNative: Sized {
@@ -407,6 +428,20 @@ pub fn borrow<S: SavedFocus + Send + Sync + 'static>(
     })
 }
 
+pub(crate) fn hand_back_early() {
+    if let Some(give) = EARLY.take() {
+        give();
+    }
+}
+
+fn front_back<S: SavedFocus>(saved: &S, native: &S::Native, target: Window) {
+    let activated = || native.focused() == Some(target.id);
+    if desktop().confirm(Instant::now() + ACTIVATION_LIMIT, activated) {
+        let owed = Owed::Front(target.id);
+        restore(saved, native, known(target.pid), owed, None, || true);
+    }
+}
+
 /// Run `body` (a background delivery) between the saved focus and a restore.
 /// The restore runs whether or not the body succeeded: a delivery that fails
 /// after it opened a popup or let the app take the focus must still give the
@@ -461,8 +496,16 @@ pub fn guard_background<S: SavedFocus + Send + Sync + 'static, T>(
         }
         Ok(())
     })?;
+    let early = saved.clone();
     restore_after(
-        || worker.run(body),
+        || {
+            let _offer = EarlyHandback::offer(move || {
+                if let Ok(native) = S::Native::open() {
+                    front_back(&*early, &native, target);
+                }
+            });
+            worker.run(body)
+        },
         || {
             let owed = Owed::Front(target.id);
             restore(&*saved, native, target_pid, owed, until, || true)
@@ -497,7 +540,8 @@ fn handback_wait(release: Release, prior_closed: bool, input_moved: bool) -> Dur
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     /// A desktop of windows as `(id, pid, title)`; the last one is topmost.
     #[derive(Default)]
@@ -735,6 +779,35 @@ mod tests {
             assert_eq!(report.outcome(), Some(outcome), "{focused}");
             assert_eq!(saved.asked.borrow().len(), asked, "{focused}");
         }
+    }
+
+    #[test]
+    fn a_long_text_gives_only_its_own_target_back_early() {
+        let target = Window { id: 2, pid: 7 };
+        for (focused, left, asked) in [(2, 1, 1), (1, 1, 0), (6, 6, 0)] {
+            let (saved, mut desk) = (saved(3), desk(3, focused));
+            desk.windows.push((6, 8, "Third"));
+            desk.idle = Some(Duration::ZERO);
+            front_back(&saved, &desk, target);
+            assert_eq!(desk.focused.get(), left);
+            assert_eq!(saved.asked.borrow().len(), asked, "{focused}");
+        }
+    }
+
+    #[test]
+    fn an_early_handback_runs_once_and_ends_with_its_action() {
+        let given = Rc::new(Cell::new(0));
+        let offer = || {
+            let given = given.clone();
+            EarlyHandback::offer(move || given.set(given.get() + 1))
+        };
+        let action = offer();
+        hand_back_early();
+        hand_back_early();
+        drop(action);
+        drop(offer());
+        hand_back_early();
+        assert_eq!(given.get(), 1);
     }
 
     #[test]
